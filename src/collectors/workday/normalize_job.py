@@ -17,14 +17,14 @@ def normalize_job(
         if external_path else ""
     )
 
-    print("DEBUG Workday externalPath:", external_path)
-    print("DEBUG generated URL:", url)
 
     return {
         "source": "workday",
-        "source_job_id": job_ids[0] if job_ids else external_path,
+        "source_job_id": str(job_ids[0] if job_ids else external_path),
         "company": company_name,
         "title": job.get("title", ""),
         "location": job.get("locationsText", ""),
         "url": url,
+        "description": job.get("jobDescription") or job.get("description") or "",
+        "posted_on": job.get("postedOn"),
     }

@@ -8,6 +8,7 @@ def fetch_jobs(
     domain="wd5.myworkdayjobs.com",
     limit=20,
     max_jobs=500,
+    search_text="",
 ):
     """Fetch public job postings from a Workday career site."""
     base_url = f"https://{tenant}.{domain}"
@@ -31,7 +32,7 @@ def fetch_jobs(
                 "appliedFacets": {},
                 "limit": page_size,
                 "offset": offset,
-                "searchText": "",
+                "searchText": search_text,
             },
             headers=headers,
             timeout=30,

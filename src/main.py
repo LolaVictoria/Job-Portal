@@ -1,6 +1,13 @@
 import csv
 from pathlib import Path
 
+from src.storage.database import (
+    get_connection,
+    save_user_job,
+    list_user_saved_jobs,
+    delete_user_saved_job,
+)
+
 from src.collectors.greenhouse.fetch_jobs import (
     fetch_jobs as fetch_greenhouse_jobs,
 )

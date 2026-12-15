@@ -11,9 +11,11 @@ def normalize_job(job: dict) -> dict:
     """Convert a raw Greenhouse job into our standard job format."""
     return {
         "source": "greenhouse",
-        "source_job_id": str(job["id"]),
-        "company": job["company_name"],
-        "title": job["title"],
-        "location": job["location"]["name"],
-        "url": job["absolute_url"],
+        "source_job_id": str(job.get("id") or job.get("absolute_url") or ""),
+        "company": job.get("company_name") or "Unknown",
+        "title": job.get("title") or "",
+        "location": (job.get("location") or {}).get("name") or "Location unspecified",
+        "url": job.get("absolute_url") or "",
+        "description": job.get("content") or "",
+        "updated_at": job.get("updated_at"),
     }

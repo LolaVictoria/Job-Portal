@@ -17,8 +17,6 @@ def normalize_job(job: dict, company_name: str) -> dict:
     workplace_type = (job.get("workplaceType") or "").strip().lower()
     remote_flag = job.get("isRemote")
 
-    # Missing workplace type means we cannot reliably tell
-    # whether this is remote or hybrid.
     scope_unverified = (
         remote_flag is True and workplace_type not in ("remote", "hybrid")
     )
@@ -35,6 +33,11 @@ def normalize_job(job: dict, company_name: str) -> dict:
         "title": job.get("title") or "",
         "location": location,
         "url": job.get("jobUrl") or job.get("applyUrl") or "",
+        "apply_url": job.get("applyUrl") or job.get("jobUrl") or "",
+        "description": job.get("descriptionPlain") or "",
+        "department": job.get("department") or "",
+        "employment_type": job.get("employmentType") or "",
+        "published_at": job.get("publishedAt"),
         "is_remote": workplace_type == "remote",
         "workplace_type": workplace_type or "unknown",
         "location_eligibility": (

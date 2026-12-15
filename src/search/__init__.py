@@ -1,0 +1,1 @@
+"""Manual job search services."""
