@@ -2,6 +2,7 @@
 """API for the personal job-search dashboard."""
 
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from psycopg import Error as PsycopgError
 
@@ -19,6 +20,15 @@ app = FastAPI(
     description="Backend API for the personal job-search dashboard.",
 )
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+    ],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 class ManualSearchRequest(BaseModel):
     query: str = Field(min_length=2, max_length=100)
