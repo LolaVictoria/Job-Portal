@@ -1,6 +1,8 @@
 
 """API for the personal job-search dashboard."""
 
+import logging
+
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -13,6 +15,8 @@ from src.storage.database import (
     list_user_saved_jobs,
     save_user_job,
 )
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="Personal Job Alerts API",
@@ -29,6 +33,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
 
 class ManualSearchRequest(BaseModel):
     query: str = Field(min_length=2, max_length=100)
@@ -63,7 +68,6 @@ class SaveJobRequest(BaseModel):
 
 @app.get("/api/health")
 def health():
-    """Check whether the API is running."""
     return {"status": "ok"}
 
 
@@ -75,8 +79,6 @@ def list_jobs(
     limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ):
-    """List jobs collected by the existing six-hour scheduler."""
-
     conditions = []
     params = []
 
@@ -121,21 +123,16 @@ def list_jobs(
             "offset": offset,
         }
 
-    except (PsycopgError, RuntimeError) as exc:
+    except (PsycopgError, RuntimeError):
+        logger.exception("Failed to retrieve scheduled jobs")
         raise HTTPException(
             status_code=503,
             detail="The job database is currently unavailable.",
-        ) from exc
+        )
 
 
 @app.post("/api/search")
 def manual_job_search(request: ManualSearchRequest):
-    """Search public job boards and HireTik's public feed.
-
-    Manual search results are not saved to the database automatically.
-    This endpoint does not call recruiter/contact enrichment providers.
-    """
-
     try:
         return search_jobs(
             request.query,
@@ -150,34 +147,30 @@ def manual_job_search(request: ManualSearchRequest):
 
 @app.post("/api/saved-jobs")
 def save_job_endpoint(request: SaveJobRequest):
-    """Save a job explicitly selected by the user."""
-
     try:
         return save_user_job(request.model_dump())
-    except (PsycopgError, RuntimeError) as exc:
+    except (PsycopgError, RuntimeError):
+        logger.exception("Failed to save user job")
         raise HTTPException(
             status_code=503,
             detail="Saved jobs are currently unavailable.",
-        ) from exc
+        )
 
 
 @app.get("/api/saved-jobs")
 def get_saved_jobs_endpoint():
-    """List jobs explicitly saved by the user."""
-
     try:
         return {"items": list_user_saved_jobs()}
-    except (PsycopgError, RuntimeError) as exc:
+    except (PsycopgError, RuntimeError):
+        logger.exception("Failed to retrieve saved jobs")
         raise HTTPException(
             status_code=503,
             detail="Saved jobs are currently unavailable.",
-        ) from exc
+        )
 
 
 @app.delete("/api/saved-jobs/{job_id}")
 def delete_saved_job_endpoint(job_id: int):
-    """Remove a saved job."""
-
     try:
         deleted = delete_user_saved_job(job_id)
 
@@ -189,8 +182,9 @@ def delete_saved_job_endpoint(job_id: int):
 
         return {"deleted": True}
 
-    except (PsycopgError, RuntimeError) as exc:
+    except (PsycopgError, RuntimeError):
+        logger.exception("Failed to delete saved job")
         raise HTTPException(
             status_code=503,
             detail="Saved jobs are currently unavailable.",
-        ) from exc
+        )
