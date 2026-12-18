@@ -1,54 +1,32 @@
-# Personal Job Alerts
+# Job Space Portal — Saved Jobs & Description Snapshots (Backend)
 
-A personal job discovery and email notification system.
+This patch adds the backend foundation for durable saved-job snapshots and external URL extraction.
 
-## Goals
-- Find early-career software engineering and technical writing roles.
-- Find graduate, junior, associate, and coordinator project management roles.
-- Search international and remote opportunities.
-- Avoid duplicate alerts.
-- Use permitted APIs, feeds, and job-board access methods.
+## Files
 
-## Local dashboard API foundation
+- `src/api/main.py` — complete updated FastAPI module; preserves `/api/health`, `/api/jobs`, and `/api/search` and adds saved-job endpoints.
+- `src/storage/database.py` — complete updated database module; adds the `saved_jobs` table and snapshot CRUD functions without changing the existing jobs/outbox behaviour.
+- `src/services/job_extractor.py` — new public job-page extraction service. It previews details and never saves automatically.
+- `src/services/__init__.py` — new package marker.
 
-The API exposes jobs already collected by the six-hour scheduler and supports
-manual searches across enabled Workday, Greenhouse, and Lever boards configured
-in `data/companies.csv`. Manual search results are returned to the caller and
-are not inserted into the scheduler jobs table.
+## Apply
 
-Install dependencies:
+Copy these files into the matching locations in the backend repository, replacing the two existing files and adding the `src/services` directory. Keep your existing `.env`, Git repository, company CSVs, collector files, and workflow files unchanged.
 
-```bash
-python -m pip install -r requirements.txt
-```
+No dependency change is required: `requests` and `beautifulsoup4` are already in the project's requirements.
 
-Start the API from the project root:
+The API initializes additive database schema on startup. Existing jobs and email-outbox records are not deleted or rewritten.
 
-```bash
-uvicorn src.api.main:app --reload
-```
+## New endpoints
 
-Then open:
+- `POST /api/saved-jobs/extract` with `{"url":"https://..."}` returns an extraction preview only. It does not save.
+- `POST /api/saved-jobs` saves the confirmed/manual details and the snapshot in one action.
+- `GET /api/saved-jobs` lists saved jobs.
+- `GET /api/saved-jobs/{id}` returns the full saved snapshot.
+- `DELETE /api/saved-jobs/{id}` deletes the saved record.
 
-- API health: http://127.0.0.1:8000/api/health
-- Saved scheduler jobs: http://127.0.0.1:8000/api/jobs
-- Manual search: `POST http://127.0.0.1:8000/api/search`
-- Interactive API docs: http://127.0.0.1:8000/docs
+If extraction fails, the client should show the returned error and ask the user to enter the job details manually. Do not call the save endpoint with only a URL.
 
-Set `DATABASE_URL` in your local `.env` before starting the API.
+## Important scope note
 
-### Manual search request example
-
-```json
-{
-  "query": "backend engineer",
-  "locations": ["Canada", "United Kingdom", "Remote"],
-  "sources": ["workday", "greenhouse", "lever"],
-  "limit": 100
-}
-```
-
-The endpoint searches enabled company boards listed in `data/companies.csv`.
-Workday uses its native `searchText` parameter. Greenhouse and Lever board
-results are fetched and filtered locally. A manual search does not save results,
-trigger email notifications, or call recruiter/contact enrichment APIs.
+This is the backend saved-jobs phase only. It does not add authentication, multi-user isolation, preferences, per-user scheduling, or frontend screens. `user_id` is reserved as a nullable column for the later account migration; the current app remains single-user. The current backend archive uploaded in this conversation is older than the API patch files used as the base for this change, so apply this patch to the FastAPI backend version that already contains the manual-search and all-source patches, not to the old archive's `src/main.py`-only API layout.
