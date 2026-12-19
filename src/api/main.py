@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 from psycopg import Error as PsycopgError
 from psycopg.errors import UniqueViolation
 import requests
-
+from datetime import date
 from src.search.manual_search import search_jobs
 from src.storage.database import get_connection
 from src.auth_security import hash_password, verify_password, new_session_token, hash_session_token
