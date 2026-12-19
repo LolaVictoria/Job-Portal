@@ -34,11 +34,17 @@ jobs:
       - name: Collect matching jobs
         run: python -m src.main
 
+      - name: Process personal scheduled alerts
+        run: python -m src.notifications.process_scheduled_alerts
+        env:
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+
       - name: Inspect database state
         run: |
           python -c "from src.storage.database import get_connection; c=get_connection(); print('Jobs:', c.execute('SELECT COUNT(*) AS n FROM jobs').fetchone()['n']); print('Pending outbox:', c.execute(\"SELECT COUNT(*) AS n FROM email_outbox WHERE status='PENDING'\").fetchone()['n']); c.close()"
 
-      - name: Send email digest
+      - name: Send global email digest
         run: python -m src.notifications.send_pending_digest
         env:
           GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}

@@ -1,33 +1,40 @@
+
 """API for the personal job-search dashboard."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, date
+import hmac
 import re
 import secrets
-import hmac
 
+import requests
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from psycopg import Error as PsycopgError
 from psycopg.errors import UniqueViolation
-import requests
-from datetime import date
+
 from src.search.manual_search import search_jobs
-from src.storage.database import get_connection
-from src.auth_security import hash_password, verify_password, new_session_token, hash_session_token
 from src.storage.database import (
-    create_user, get_user_by_email, create_user_session,
-    get_user_by_session, revoke_user_session,
+    get_connection,
+    create_user,
+    get_user_by_email,
+    create_user_session,
+    get_user_by_session,
+    revoke_user_session,
+)
+from src.auth_security import (
+    hash_password,
+    verify_password,
+    new_session_token,
+    hash_session_token,
 )
 
 app = FastAPI(
     title="Personal Job Alerts API",
-    version="0.2.0",
+    version="0.3.0",
     description="Backend API for the personal job-search dashboard.",
 )
 
-# The frontend is hosted separately, so credentialed requests must explicitly
-# allow each trusted origin (wildcards are not valid with cookies).
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -43,16 +50,28 @@ SESSION_COOKIE_NAME = "job_space_session"
 CSRF_COOKIE_NAME = "job_space_csrf"
 CSRF_HEADER_NAME = "X-CSRF-Token"
 SESSION_DURATION = timedelta(days=30)
+
 TRUSTED_ORIGINS = {
     "http://localhost:5173",
     "https://job-portal-wip.vercel.app",
 }
+
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+ALLOWED_SOURCES = {
+    "workday",
+    "greenhouse",
+    "lever",
+    "ashby",
+    "workable",
+    "recruitee",
+    "personio",
+    "rippling",
+    "hiretik",
+}
 
 
 def set_csrf_cookie(response: Response, token: str) -> None:
-    # This cookie is intentionally readable by the frontend so it can echo the
-    # value in X-CSRF-Token. The session cookie remains HttpOnly.
     response.set_cookie(
         key=CSRF_COOKIE_NAME,
         value=token,
@@ -70,10 +89,20 @@ async def enforce_csrf(request: Request, call_next):
         origin = request.headers.get("origin")
         cookie_token = request.cookies.get(CSRF_COOKIE_NAME, "")
         header_token = request.headers.get(CSRF_HEADER_NAME, "")
+
         if origin not in TRUSTED_ORIGINS:
             return Response("Untrusted request origin.", status_code=403)
-        if not cookie_token or not header_token or not hmac.compare_digest(cookie_token, header_token):
-            return Response("CSRF validation failed. Refresh the security token and try again.", status_code=403)
+
+        if (
+            not cookie_token
+            or not header_token
+            or not hmac.compare_digest(cookie_token, header_token)
+        ):
+            return Response(
+                "CSRF validation failed. Refresh the security token and try again.",
+                status_code=403,
+            )
+
     return await call_next(request)
 
 
@@ -91,20 +120,37 @@ def set_session_cookie(response: Response, token: str) -> None:
 
 def clear_session_cookie(response: Response) -> None:
     response.delete_cookie(
-        key=SESSION_COOKIE_NAME, path="/", secure=True, httponly=True, samesite="none"
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        secure=True,
+        httponly=True,
+        samesite="none",
     )
 
 
 def get_current_user(request: Request) -> dict:
     token = request.cookies.get(SESSION_COOKIE_NAME)
+
     if not token:
-        raise HTTPException(status_code=401, detail="Authentication required.")
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required.",
+        )
+
     try:
         user = get_user_by_session(hash_session_token(token))
     except PsycopgError as exc:
-        raise HTTPException(status_code=503, detail="Authentication service unavailable.") from exc
+        raise HTTPException(
+            status_code=503,
+            detail="Authentication service unavailable.",
+        ) from exc
+
     if not user:
-        raise HTTPException(status_code=401, detail="Your session has expired. Please log in again.")
+        raise HTTPException(
+            status_code=401,
+            detail="Your session has expired. Please log in again.",
+        )
+
     return user
 
 
@@ -116,13 +162,24 @@ def ensure_database_schema():
     initialize_database()
 
 
+# ---------------------------------------------------------------------
+# Request models
+# ---------------------------------------------------------------------
+
 class ManualSearchRequest(BaseModel):
     query: str = Field(min_length=2, max_length=100)
     locations: list[str] = Field(default_factory=list, max_length=10)
     sources: list[str] = Field(
         default_factory=lambda: [
-            "workday", "greenhouse", "lever", "ashby", "workable",
-            "recruitee", "personio", "rippling", "hiretik",
+            "workday",
+            "greenhouse",
+            "lever",
+            "ashby",
+            "workable",
+            "recruitee",
+            "personio",
+            "rippling",
+            "hiretik",
         ],
         min_length=1,
         max_length=9,
@@ -140,16 +197,20 @@ class RegisterRequest(BaseModel):
     @classmethod
     def validate_email(cls, value: str) -> str:
         value = value.strip().lower()
+
         if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
             raise ValueError("Enter a valid email address.")
+
         return value
 
     @field_validator("full_name")
     @classmethod
     def clean_name(cls, value: str) -> str:
         value = " ".join(value.split())
+
         if len(value) < 2:
             raise ValueError("Enter your name.")
+
         return value
 
 
@@ -158,40 +219,219 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
+class SavedJobCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=500)
+    company: str = Field(min_length=1, max_length=500)
+    location: str = Field(default="", max_length=500)
+    description: str = ""
+    responsibilities: str = ""
+    qualifications: str = ""
+    skills: str = ""
+    experience_requirements: str = ""
+    education_requirements: str = ""
+    employment_type: str = ""
+    work_arrangement: str = ""
+    salary: str = ""
+    original_url: str = ""
+    application_url: str = ""
+    url: str = ""
+    source: str = "manual"
+    missing_fields: list[str] = Field(default_factory=list)
+    source_job_id: int | None = None
+
+
+class ExtractJobRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=2048)
+
+
+class AlertCreateRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    query: str = Field(min_length=2, max_length=100)
+    locations: list[str] = Field(default_factory=list, max_length=10)
+    sources: list[str] = Field(min_length=1, max_length=9)
+    frequency: str = Field(default="daily")
+
+    @field_validator("name", "query")
+    @classmethod
+    def clean_text(cls, value: str) -> str:
+        value = " ".join(value.split())
+
+        if not value:
+            raise ValueError("This field cannot be empty.")
+
+        return value
+
+    @field_validator("frequency")
+    @classmethod
+    def validate_frequency(cls, value: str) -> str:
+        value = value.strip().lower()
+
+        if value not in {"daily", "weekly"}:
+            raise ValueError("Frequency must be daily or weekly.")
+
+        return value
+
+    @field_validator("sources")
+    @classmethod
+    def validate_sources(cls, value: list[str]) -> list[str]:
+        cleaned = list(dict.fromkeys(
+            source.strip().lower() for source in value if source.strip()
+        ))
+
+        invalid = set(cleaned) - ALLOWED_SOURCES
+
+        if invalid:
+            raise ValueError(
+                f"Unsupported job sources: {', '.join(sorted(invalid))}"
+            )
+
+        if not cleaned:
+            raise ValueError("Select at least one job source.")
+
+        return cleaned
+
+
+class AlertUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=100)
+    query: str | None = Field(default=None, min_length=2, max_length=100)
+    locations: list[str] | None = Field(default=None, max_length=10)
+    sources: list[str] | None = Field(default=None, min_length=1, max_length=9)
+    frequency: str | None = None
+    is_active: bool | None = None
+
+    @field_validator("name", "query")
+    @classmethod
+    def clean_optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+
+        value = " ".join(value.split())
+
+        if not value:
+            raise ValueError("This field cannot be empty.")
+
+        return value
+
+    @field_validator("frequency")
+    @classmethod
+    def validate_optional_frequency(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+
+        value = value.strip().lower()
+
+        if value not in {"daily", "weekly"}:
+            raise ValueError("Frequency must be daily or weekly.")
+
+        return value
+
+    @field_validator("sources")
+    @classmethod
+    def validate_optional_sources(
+        cls,
+        value: list[str] | None,
+    ) -> list[str] | None:
+        if value is None:
+            return value
+
+        cleaned = list(dict.fromkeys(
+            source.strip().lower() for source in value if source.strip()
+        ))
+
+        invalid = set(cleaned) - ALLOWED_SOURCES
+
+        if invalid:
+            raise ValueError(
+                f"Unsupported job sources: {', '.join(sorted(invalid))}"
+            )
+
+        if not cleaned:
+            raise ValueError("Select at least one job source.")
+
+        return cleaned
+
+
+# ---------------------------------------------------------------------
+# Authentication
+# ---------------------------------------------------------------------
+
 @app.post("/api/auth/register", status_code=201)
 def register(request: RegisterRequest, response: Response):
     try:
-        user = create_user(request.email, request.full_name, hash_password(request.password))
+        user = create_user(
+            request.email,
+            request.full_name,
+            hash_password(request.password),
+        )
+
         token = new_session_token()
+
         create_user_session(
-            user["id"], hash_session_token(token),
+            user["id"],
+            hash_session_token(token),
             datetime.now(timezone.utc) + SESSION_DURATION,
         )
+
         set_session_cookie(response, token)
+
         return {"user": user}
+
     except UniqueViolation as exc:
-        raise HTTPException(status_code=409, detail="An account with this email already exists.") from exc
+        raise HTTPException(
+            status_code=409,
+            detail="An account with this email already exists.",
+        ) from exc
+
     except PsycopgError as exc:
-        raise HTTPException(status_code=503, detail="Could not create your account right now.") from exc
+        raise HTTPException(
+            status_code=503,
+            detail="Could not create your account right now.",
+        ) from exc
 
 
 @app.post("/api/auth/login")
 def login(request: LoginRequest, response: Response):
     try:
         user_record = get_user_by_email(request.email)
-        if not user_record or not verify_password(request.password, user_record["password_hash"]):
-            raise HTTPException(status_code=401, detail="Email or password is incorrect.")
+
+        if (
+            not user_record
+            or not verify_password(
+                request.password,
+                user_record["password_hash"],
+            )
+        ):
+            raise HTTPException(
+                status_code=401,
+                detail="Email or password is incorrect.",
+            )
+
         token = new_session_token()
+
         create_user_session(
-            user_record["id"], hash_session_token(token),
+            user_record["id"],
+            hash_session_token(token),
             datetime.now(timezone.utc) + SESSION_DURATION,
         )
+
         set_session_cookie(response, token)
-        return {"user": {"id": user_record["id"], "email": user_record["email"], "full_name": user_record["full_name"]}}
+
+        return {
+            "user": {
+                "id": user_record["id"],
+                "email": user_record["email"],
+                "full_name": user_record["full_name"],
+            }
+        }
+
     except HTTPException:
         raise
+
     except PsycopgError as exc:
-        raise HTTPException(status_code=503, detail="Could not log in right now.") from exc
+        raise HTTPException(
+            status_code=503,
+            detail="Could not log in right now.",
+        ) from exc
 
 
 @app.get("/api/auth/me")
@@ -202,20 +442,26 @@ def current_user(user: dict = Depends(get_current_user)):
 @app.post("/api/auth/logout")
 def logout(request: Request, response: Response):
     token = request.cookies.get(SESSION_COOKIE_NAME)
+
     if token:
         try:
             revoke_user_session(hash_session_token(token))
         except PsycopgError as exc:
-            raise HTTPException(status_code=503, detail="Could not end your session right now.") from exc
+            raise HTTPException(
+                status_code=503,
+                detail="Could not end your session right now.",
+            ) from exc
+
     clear_session_cookie(response)
+
     return {"message": "Logged out successfully."}
 
 
 @app.get("/api/auth/csrf")
 def csrf_token(response: Response):
-    """Issue a double-submit CSRF token before login or other state changes."""
     token = secrets.token_urlsafe(32)
     set_csrf_cookie(response, token)
+
     return {"csrf_token": token}
 
 
@@ -223,6 +469,10 @@ def csrf_token(response: Response):
 def health():
     return {"status": "ok"}
 
+
+# ---------------------------------------------------------------------
+# Global collected jobs
+# ---------------------------------------------------------------------
 
 @app.get("/api/jobs")
 def list_jobs(
@@ -265,7 +515,9 @@ def list_jobs(
         conditions.append("created_at < (%s::date + INTERVAL '1 day')")
         params.append(date_to)
 
-    where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    where_clause = (
+        f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    )
 
     try:
         with get_connection() as connection:
@@ -300,13 +552,13 @@ def list_jobs(
         ) from exc
 
 
+# ---------------------------------------------------------------------
+# Manual search
+# ---------------------------------------------------------------------
+
 @app.post("/api/search")
 def manual_job_search(request: ManualSearchRequest):
-    """Search enabled public job boards and HireTik's public feed.
-
-    Manual search results are not written to Neon and this endpoint does not
-    call recruiter/contact enrichment providers.
-    """
+    """Search public job boards without persisting manual search results."""
     try:
         return search_jobs(
             request.query,
@@ -315,34 +567,14 @@ def manual_job_search(request: ManualSearchRequest):
             limit=request.limit,
             offset=request.offset,
         )
+
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-class SavedJobCreate(BaseModel):
-    title: str = Field(min_length=1, max_length=500)
-    company: str = Field(min_length=1, max_length=500)
-    location: str = Field(default="", max_length=500)
-    description: str = ""
-    responsibilities: str = ""
-    qualifications: str = ""
-    skills: str = ""
-    experience_requirements: str = ""
-    education_requirements: str = ""
-    employment_type: str = ""
-    work_arrangement: str = ""
-    salary: str = ""
-    original_url: str = ""
-    application_url: str = ""
-    url: str = ""
-    source: str = "manual"
-    missing_fields: list[str] = Field(default_factory=list)
-    source_job_id: int | None = None
-
-
-class ExtractJobRequest(BaseModel):
-    url: str = Field(min_length=8, max_length=2048)
-
+# ---------------------------------------------------------------------
+# Saved jobs
+# ---------------------------------------------------------------------
 
 @app.post("/api/saved-jobs/extract")
 def extract_external_job(request: ExtractJobRequest):
@@ -351,63 +583,260 @@ def extract_external_job(request: ExtractJobRequest):
 
     try:
         return extract_job_from_url(request.url)
+
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     except requests.RequestException as exc:
         raise HTTPException(
             status_code=422,
-            detail="We could not extract this job posting. Enter the job details manually.",
+            detail=(
+                "We could not extract this job posting. "
+                "Enter the job details manually."
+            ),
         ) from exc
+
     except Exception as exc:
         raise HTTPException(
             status_code=422,
-            detail="We could not extract this job posting. Enter the job details manually.",
+            detail=(
+                "We could not extract this job posting. "
+                "Enter the job details manually."
+            ),
         ) from exc
 
 
 @app.post("/api/saved-jobs", status_code=201)
-def save_user_job(request: SavedJobCreate, user: dict = Depends(get_current_user)):
-    """Save a job and its current description as a durable snapshot."""
+def save_user_job(
+    request: SavedJobCreate,
+    user: dict = Depends(get_current_user),
+):
     from src.storage.database import create_saved_job
 
     try:
-        return create_saved_job(request.model_dump(), source_job_id=request.source_job_id, user_id=user["id"])
+        return create_saved_job(
+            request.model_dump(),
+            source_job_id=request.source_job_id,
+            user_id=user["id"],
+        )
+
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     except PsycopgError as exc:
-        raise HTTPException(status_code=503, detail="The saved jobs database is unavailable.") from exc
+        raise HTTPException(
+            status_code=503,
+            detail="The saved jobs database is unavailable.",
+        ) from exc
 
 
 @app.get("/api/saved-jobs")
 def list_user_saved_jobs(user: dict = Depends(get_current_user)):
-    from src.storage.database import list_user_saved_jobs as fetch_saved_jobs
+    from src.storage.database import (
+        list_user_saved_jobs as fetch_saved_jobs,
+    )
 
     try:
         return {"items": fetch_saved_jobs(user["id"])}
+
     except PsycopgError as exc:
-        raise HTTPException(status_code=503, detail="The saved jobs database is unavailable.") from exc
+        raise HTTPException(
+            status_code=503,
+            detail="The saved jobs database is unavailable.",
+        ) from exc
 
 
 @app.get("/api/saved-jobs/{saved_job_id}")
-def get_user_saved_job(saved_job_id: int, user: dict = Depends(get_current_user)):
-    from src.storage.database import get_user_saved_job as fetch_saved_job
+def get_user_saved_job(
+    saved_job_id: int,
+    user: dict = Depends(get_current_user),
+):
+    from src.storage.database import (
+        get_user_saved_job as fetch_saved_job,
+    )
 
     try:
         job = fetch_saved_job(saved_job_id, user["id"])
+
         if not job:
-            raise HTTPException(status_code=404, detail="Saved job not found.")
+            raise HTTPException(
+                status_code=404,
+                detail="Saved job not found.",
+            )
+
         return job
+
     except PsycopgError as exc:
-        raise HTTPException(status_code=503, detail="The saved jobs database is unavailable.") from exc
+        raise HTTPException(
+            status_code=503,
+            detail="The saved jobs database is unavailable.",
+        ) from exc
 
 
 @app.delete("/api/saved-jobs/{saved_job_id}", status_code=204)
-def delete_user_saved_job(saved_job_id: int, user: dict = Depends(get_current_user)):
-    from src.storage.database import delete_user_saved_job as remove_saved_job
+def delete_user_saved_job(
+    saved_job_id: int,
+    user: dict = Depends(get_current_user),
+):
+    from src.storage.database import (
+        delete_user_saved_job as remove_saved_job,
+    )
 
     try:
         if not remove_saved_job(saved_job_id, user["id"]):
-            raise HTTPException(status_code=404, detail="Saved job not found.")
+            raise HTTPException(
+                status_code=404,
+                detail="Saved job not found.",
+            )
+
         return None
+
     except PsycopgError as exc:
-        raise HTTPException(status_code=503, detail="The saved jobs database is unavailable.") from exc
+        raise HTTPException(
+            status_code=503,
+            detail="The saved jobs database is unavailable.",
+        ) from exc
+
+
+# ---------------------------------------------------------------------
+# Personal scheduled alerts
+# ---------------------------------------------------------------------
+
+@app.post("/api/alerts", status_code=201)
+def create_alert(
+    request: AlertCreateRequest,
+    user: dict = Depends(get_current_user),
+):
+    """Create a personal recurring job alert."""
+    from src.storage.database import create_user_alert
+
+    try:
+        alert = create_user_alert(
+            user_id=user["id"],
+            name=request.name,
+            query=request.query,
+            locations=request.locations,
+            sources=request.sources,
+            frequency=request.frequency,
+        )
+
+        return alert
+
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    except PsycopgError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Could not create your alert right now.",
+        ) from exc
+
+
+@app.get("/api/alerts")
+def list_alerts(user: dict = Depends(get_current_user)):
+    """List the authenticated user's personal alerts."""
+    from src.storage.database import list_user_alerts
+
+    try:
+        return {"items": list_user_alerts(user["id"])}
+
+    except PsycopgError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Could not retrieve your alerts.",
+        ) from exc
+
+
+@app.patch("/api/alerts/{alert_id}")
+def update_alert(
+    alert_id: int,
+    request: AlertUpdateRequest,
+    user: dict = Depends(get_current_user),
+):
+    """Update an alert or pause/resume it."""
+    from src.storage.database import update_user_alert
+
+    try:
+        updates = request.model_dump(exclude_unset=True)
+
+        alert = update_user_alert(
+            alert_id=alert_id,
+            user_id=user["id"],
+            **updates,
+        )
+
+        if not alert:
+            raise HTTPException(
+                status_code=404,
+                detail="Alert not found.",
+            )
+
+        return alert
+
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    except PsycopgError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Could not update your alert.",
+        ) from exc
+
+
+@app.delete("/api/alerts/{alert_id}", status_code=204)
+def delete_alert(
+    alert_id: int,
+    user: dict = Depends(get_current_user),
+):
+    """Permanently delete an alert and its associated results."""
+    from src.storage.database import delete_user_alert
+
+    try:
+        deleted = delete_user_alert(alert_id, user["id"])
+
+        if not deleted:
+            raise HTTPException(
+                status_code=404,
+                detail="Alert not found.",
+            )
+
+        return None
+
+    except PsycopgError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Could not delete your alert.",
+        ) from exc
+
+
+@app.get("/api/alerts/{alert_id}/matches")
+def get_alert_matches(
+    alert_id: int,
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    user: dict = Depends(get_current_user),
+):
+    """Get paginated job matches for one of the user's alerts."""
+    from src.storage.database import list_user_alert_matches
+
+    try:
+        result = list_user_alert_matches(
+            alert_id=alert_id,
+            user_id=user["id"],
+            limit=limit,
+            offset=offset,
+        )
+
+        if result is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Alert not found.",
+            )
+
+        return result
+
+    except PsycopgError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Could not retrieve alert results.",
+        ) from exc
