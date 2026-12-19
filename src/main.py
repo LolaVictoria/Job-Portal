@@ -1,17 +1,12 @@
+
 import csv
 from pathlib import Path
 
-from src.storage.database import (
-    get_connection,
-    save_user_job,
-    list_user_saved_jobs,
-    delete_user_saved_job,
-)
+from src.storage.database import initialize_database, save_job
 
 from src.collectors.greenhouse.fetch_jobs import (
     fetch_jobs as fetch_greenhouse_jobs,
 )
-
 from src.collectors.greenhouse.normalize_job import (
     normalize_job as normalize_greenhouse_job,
 )
@@ -22,10 +17,12 @@ from src.collectors.lever.fetch_jobs import (
 from src.collectors.lever.normalize_job import (
     normalize_job as normalize_lever_job,
 )
+
 from src.collectors.hiretik.fetch_jobs import (
     fetch_jobs as fetch_hiretik_jobs,
     normalize_job as normalize_hiretik_job,
 )
+
 from src.collectors.workday.fetch_jobs import (
     fetch_jobs as fetch_workday_jobs,
 )
@@ -39,13 +36,13 @@ from src.collectors.ashby.fetch_jobs import (
 from src.collectors.ashby.normalize_job import (
     normalize_job as normalize_ashby_job,
 )
+
 from src.collectors.workable.fetch_jobs import (
     fetch_jobs as fetch_workable_jobs,
 )
 from src.collectors.workable.normalize_job import (
     normalize_job as normalize_workable_job,
 )
-
 
 from src.collectors.recruitee.fetch_jobs import (
     fetch_jobs as fetch_recruitee_jobs,
@@ -70,7 +67,7 @@ from src.collectors.rippling.normalize_jobs import (
 
 from src.matching.roles import matches_role
 from src.matching.locations import matches_location_or_remote
-from src.storage.database import initialize_database, save_job
+
 
 COMPANIES_FILE = Path(__file__).resolve().parents[1] / "data" / "companies.csv"
 
@@ -81,7 +78,9 @@ def load_companies():
         companies = list(csv.DictReader(file))
 
     return [
-        company for company in companies if company["enabled"].strip().lower() == "true"
+        company
+        for company in companies
+        if company["enabled"].strip().lower() == "true"
     ]
 
 
@@ -90,7 +89,8 @@ def process_jobs(jobs):
     matching_jobs = [
         job
         for job in jobs
-        if matches_role(job["title"]) and matches_location_or_remote(job["location"])
+        if matches_role(job["title"])
+        and matches_location_or_remote(job["location"])
     ]
 
     new_jobs = [job for job in matching_jobs if save_job(job)]
@@ -108,8 +108,10 @@ def main():
         source_type = company["source_type"].strip().lower()
         company_name = company["company_name"].strip()
         board_token = company["board_token"].strip()
+
         if source_type not in ("greenhouse", "lever"):
             continue
+
         if not board_token:
             print(f"Skipping {company_name}: missing board token")
             continue
@@ -119,17 +121,16 @@ def main():
         try:
             if source_type == "greenhouse":
                 raw_jobs = fetch_greenhouse_jobs(board_token)
-                normalized_jobs = [normalize_greenhouse_job(job) for job in raw_jobs]
-
-            elif source_type == "lever":
-                raw_jobs = fetch_lever_jobs(board_token)
                 normalized_jobs = [
-                    normalize_lever_job(job, company_name) for job in raw_jobs
+                    normalize_greenhouse_job(job) for job in raw_jobs
                 ]
 
             else:
-                print(f"Unsupported source: {source_type}")
-                continue
+                raw_jobs = fetch_lever_jobs(board_token)
+                normalized_jobs = [
+                    normalize_lever_job(job, company_name)
+                    for job in raw_jobs
+                ]
 
             print(f"Jobs fetched: {len(raw_jobs)}")
             process_jobs(normalized_jobs)
@@ -142,7 +143,9 @@ def main():
 
     try:
         raw_jobs = fetch_hiretik_jobs()
-        normalized_jobs = [normalize_hiretik_job(job) for job in raw_jobs]
+        normalized_jobs = [
+            normalize_hiretik_job(job) for job in raw_jobs
+        ]
 
         excluded_seniority = (
             "senior",
@@ -182,8 +185,6 @@ def main():
         tenant = company["tenant"].strip()
         site = company["site"].strip()
         domain = company["domain"].strip()
-
-        
 
         try:
             raw_jobs = fetch_workday_jobs(
@@ -227,7 +228,8 @@ def main():
             raw_jobs = fetch_ashby_jobs(board_token)
 
             normalized_jobs = [
-                normalize_ashby_job(job, company_name) for job in raw_jobs
+                normalize_ashby_job(job, company_name)
+                for job in raw_jobs
             ]
 
             print(f"Jobs fetched: {len(raw_jobs)}")
@@ -254,7 +256,8 @@ def main():
             raw_jobs = fetch_workable_jobs(board_token)
 
             normalized_jobs = [
-                normalize_workable_job(job, company_name) for job in raw_jobs
+                normalize_workable_job(job, company_name)
+                for job in raw_jobs
             ]
 
             print(f"Jobs fetched: {len(raw_jobs)}")
@@ -262,7 +265,6 @@ def main():
 
         except Exception as error:
             print(f"Could not fetch {company_name}: {error}")
-
 
     # Recruitee employers
     for company in load_companies():
@@ -280,6 +282,7 @@ def main():
 
         try:
             raw_jobs = fetch_recruitee_jobs(board_token)
+
             normalized_jobs = [
                 normalize_recruitee_job(job, company_name)
                 for job in raw_jobs
@@ -333,7 +336,7 @@ def main():
         board_token = company["board_token"].strip()
 
         if not board_token:
-            print(f"Skipping {company_name}: missing Rippling board token")
+            print(f"Skipping {company_name}: missing Rippling token")
             continue
 
         print(f"\nChecking {company_name} (rippling)")
@@ -351,6 +354,7 @@ def main():
 
         except Exception as error:
             print(f"Could not fetch {company_name}: {error}")
-            
+
+
 if __name__ == "__main__":
     main()
