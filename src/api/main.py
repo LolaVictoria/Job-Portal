@@ -1,13 +1,24 @@
 """API for the personal job-search dashboard."""
 
-from fastapi import FastAPI, HTTPException, Query
+from datetime import datetime, timedelta, timezone
+import re
+import secrets
+import hmac
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from psycopg import Error as PsycopgError
+from psycopg.errors import UniqueViolation
 import requests
 
 from src.search.manual_search import search_jobs
 from src.storage.database import get_connection
+from src.auth_security import hash_password, verify_password, new_session_token, hash_session_token
+from src.storage.database import (
+    create_user, get_user_by_email, create_user_session,
+    get_user_by_session, revoke_user_session,
+)
 
 app = FastAPI(
     title="Personal Job Alerts API",
@@ -15,6 +26,8 @@ app = FastAPI(
     description="Backend API for the personal job-search dashboard.",
 )
 
+# The frontend is hosted separately, so credentialed requests must explicitly
+# allow each trusted origin (wildcards are not valid with cookies).
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -25,6 +38,75 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+SESSION_COOKIE_NAME = "job_space_session"
+CSRF_COOKIE_NAME = "job_space_csrf"
+CSRF_HEADER_NAME = "X-CSRF-Token"
+SESSION_DURATION = timedelta(days=30)
+TRUSTED_ORIGINS = {
+    "http://localhost:5173",
+    "https://job-portal-wip.vercel.app",
+}
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def set_csrf_cookie(response: Response, token: str) -> None:
+    # This cookie is intentionally readable by the frontend so it can echo the
+    # value in X-CSRF-Token. The session cookie remains HttpOnly.
+    response.set_cookie(
+        key=CSRF_COOKIE_NAME,
+        value=token,
+        max_age=int(SESSION_DURATION.total_seconds()),
+        httponly=False,
+        secure=True,
+        samesite="none",
+        path="/",
+    )
+
+
+@app.middleware("http")
+async def enforce_csrf(request: Request, call_next):
+    if request.method.upper() not in SAFE_METHODS:
+        origin = request.headers.get("origin")
+        cookie_token = request.cookies.get(CSRF_COOKIE_NAME, "")
+        header_token = request.headers.get(CSRF_HEADER_NAME, "")
+        if origin not in TRUSTED_ORIGINS:
+            return Response("Untrusted request origin.", status_code=403)
+        if not cookie_token or not header_token or not hmac.compare_digest(cookie_token, header_token):
+            return Response("CSRF validation failed. Refresh the security token and try again.", status_code=403)
+    return await call_next(request)
+
+
+def set_session_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=int(SESSION_DURATION.total_seconds()),
+        httponly=True,
+        secure=True,
+        samesite="none",
+        path="/",
+    )
+
+
+def clear_session_cookie(response: Response) -> None:
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME, path="/", secure=True, httponly=True, samesite="none"
+    )
+
+
+def get_current_user(request: Request) -> dict:
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if not token:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    try:
+        user = get_user_by_session(hash_session_token(token))
+    except PsycopgError as exc:
+        raise HTTPException(status_code=503, detail="Authentication service unavailable.") from exc
+    if not user:
+        raise HTTPException(status_code=401, detail="Your session has expired. Please log in again.")
+    return user
+
 
 @app.on_event("startup")
 def ensure_database_schema():
@@ -47,6 +129,94 @@ class ManualSearchRequest(BaseModel):
     )
     limit: int = Field(default=100, ge=1, le=200)
     offset: int = Field(default=0, ge=0)
+
+
+class RegisterRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+    full_name: str = Field(min_length=2, max_length=100)
+    password: str = Field(min_length=10, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        value = value.strip().lower()
+        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
+            raise ValueError("Enter a valid email address.")
+        return value
+
+    @field_validator("full_name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if len(value) < 2:
+            raise ValueError("Enter your name.")
+        return value
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+    password: str = Field(min_length=1, max_length=128)
+
+
+@app.post("/api/auth/register", status_code=201)
+def register(request: RegisterRequest, response: Response):
+    try:
+        user = create_user(request.email, request.full_name, hash_password(request.password))
+        token = new_session_token()
+        create_user_session(
+            user["id"], hash_session_token(token),
+            datetime.now(timezone.utc) + SESSION_DURATION,
+        )
+        set_session_cookie(response, token)
+        return {"user": user}
+    except UniqueViolation as exc:
+        raise HTTPException(status_code=409, detail="An account with this email already exists.") from exc
+    except PsycopgError as exc:
+        raise HTTPException(status_code=503, detail="Could not create your account right now.") from exc
+
+
+@app.post("/api/auth/login")
+def login(request: LoginRequest, response: Response):
+    try:
+        user_record = get_user_by_email(request.email)
+        if not user_record or not verify_password(request.password, user_record["password_hash"]):
+            raise HTTPException(status_code=401, detail="Email or password is incorrect.")
+        token = new_session_token()
+        create_user_session(
+            user_record["id"], hash_session_token(token),
+            datetime.now(timezone.utc) + SESSION_DURATION,
+        )
+        set_session_cookie(response, token)
+        return {"user": {"id": user_record["id"], "email": user_record["email"], "full_name": user_record["full_name"]}}
+    except HTTPException:
+        raise
+    except PsycopgError as exc:
+        raise HTTPException(status_code=503, detail="Could not log in right now.") from exc
+
+
+@app.get("/api/auth/me")
+def current_user(user: dict = Depends(get_current_user)):
+    return {"user": user}
+
+
+@app.post("/api/auth/logout")
+def logout(request: Request, response: Response):
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if token:
+        try:
+            revoke_user_session(hash_session_token(token))
+        except PsycopgError as exc:
+            raise HTTPException(status_code=503, detail="Could not end your session right now.") from exc
+    clear_session_cookie(response)
+    return {"message": "Logged out successfully."}
+
+
+@app.get("/api/auth/csrf")
+def csrf_token(response: Response):
+    """Issue a double-submit CSRF token before login or other state changes."""
+    token = secrets.token_urlsafe(32)
+    set_csrf_cookie(response, token)
+    return {"csrf_token": token}
 
 
 @app.get("/api/health")
@@ -167,12 +337,12 @@ def extract_external_job(request: ExtractJobRequest):
 
 
 @app.post("/api/saved-jobs", status_code=201)
-def save_user_job(request: SavedJobCreate):
+def save_user_job(request: SavedJobCreate, user: dict = Depends(get_current_user)):
     """Save a job and its current description as a durable snapshot."""
     from src.storage.database import create_saved_job
 
     try:
-        return create_saved_job(request.model_dump(), source_job_id=request.source_job_id)
+        return create_saved_job(request.model_dump(), source_job_id=request.source_job_id, user_id=user["id"])
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except PsycopgError as exc:
@@ -180,21 +350,21 @@ def save_user_job(request: SavedJobCreate):
 
 
 @app.get("/api/saved-jobs")
-def list_user_saved_jobs():
+def list_user_saved_jobs(user: dict = Depends(get_current_user)):
     from src.storage.database import list_user_saved_jobs as fetch_saved_jobs
 
     try:
-        return {"items": fetch_saved_jobs()}
+        return {"items": fetch_saved_jobs(user["id"])}
     except PsycopgError as exc:
         raise HTTPException(status_code=503, detail="The saved jobs database is unavailable.") from exc
 
 
 @app.get("/api/saved-jobs/{saved_job_id}")
-def get_user_saved_job(saved_job_id: int):
+def get_user_saved_job(saved_job_id: int, user: dict = Depends(get_current_user)):
     from src.storage.database import get_user_saved_job as fetch_saved_job
 
     try:
-        job = fetch_saved_job(saved_job_id)
+        job = fetch_saved_job(saved_job_id, user["id"])
         if not job:
             raise HTTPException(status_code=404, detail="Saved job not found.")
         return job
@@ -203,11 +373,11 @@ def get_user_saved_job(saved_job_id: int):
 
 
 @app.delete("/api/saved-jobs/{saved_job_id}", status_code=204)
-def delete_user_saved_job(saved_job_id: int):
+def delete_user_saved_job(saved_job_id: int, user: dict = Depends(get_current_user)):
     from src.storage.database import delete_user_saved_job as remove_saved_job
 
     try:
-        if not remove_saved_job(saved_job_id):
+        if not remove_saved_job(saved_job_id, user["id"]):
             raise HTTPException(status_code=404, detail="Saved job not found.")
         return None
     except PsycopgError as exc:
