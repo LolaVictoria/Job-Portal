@@ -229,41 +229,70 @@ def list_jobs(
     q: str | None = Query(default=None, min_length=1, max_length=120),
     location: str | None = Query(default=None, min_length=1, max_length=120),
     source: str | None = Query(default=None, min_length=1, max_length=60),
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ):
-    """List jobs already collected by the existing six-hour scheduler."""
+    """List collected jobs with optional filters and pagination."""
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(
+            status_code=422,
+            detail="date_from cannot be later than date_to.",
+        )
+
     conditions = []
     params = []
+
     if q:
         conditions.append("(title ILIKE %s OR company ILIKE %s)")
         pattern = f"%{q}%"
         params.extend([pattern, pattern])
+
     if location:
         conditions.append("location ILIKE %s")
         params.append(f"%{location}%")
+
     if source:
         conditions.append("source = %s")
         params.append(source.strip().lower())
 
+    if date_from:
+        conditions.append("created_at >= %s")
+        params.append(date_from)
+
+    if date_to:
+        conditions.append("created_at < (%s::date + INTERVAL '1 day')")
+        params.append(date_to)
+
     where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+
     try:
         with get_connection() as connection:
             total = connection.execute(
-                f"SELECT COUNT(*) AS total FROM jobs {where_clause}", params
+                f"SELECT COUNT(*) AS total FROM jobs {where_clause}",
+                params,
             ).fetchone()["total"]
+
             rows = connection.execute(
                 f"""
                 SELECT id, source, source_job_id, company, title, location,
                        url, latest_url, created_at, notification_status
-                FROM jobs {where_clause}
+                FROM jobs
+                {where_clause}
                 ORDER BY created_at DESC
                 LIMIT %s OFFSET %s
                 """,
                 [*params, limit, offset],
             ).fetchall()
-        return {"items": [dict(row) for row in rows], "total": total,
-                "limit": limit, "offset": offset}
+
+        return {
+            "items": [dict(row) for row in rows],
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        }
+
     except PsycopgError as exc:
         raise HTTPException(
             status_code=503,
