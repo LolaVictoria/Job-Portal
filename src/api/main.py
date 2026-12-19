@@ -1,6 +1,7 @@
 """API for the personal job-search dashboard."""
 
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from psycopg import Error as PsycopgError
 import requests
@@ -14,6 +15,16 @@ app = FastAPI(
     description="Backend API for the personal job-search dashboard.",
 )
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "https://job-portal-wip.vercel.app",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 @app.on_event("startup")
 def ensure_database_schema():
