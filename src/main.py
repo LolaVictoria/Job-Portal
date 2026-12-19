@@ -2,7 +2,11 @@
 import csv
 from pathlib import Path
 
-from src.storage.database import initialize_database, save_job
+from src.storage.database import initialize_database, save_jobs
+from src.storage.preferences import (
+    initialize_job_preferences_schema,
+    save_job_metadata,
+)
 
 from src.collectors.greenhouse.fetch_jobs import (
     fetch_jobs as fetch_greenhouse_jobs,
@@ -65,49 +69,66 @@ from src.collectors.rippling.normalize_jobs import (
     normalize_job as normalize_rippling_job,
 )
 
-from src.matching.roles import matches_role
-from src.matching.locations import matches_location_or_remote
-
 
 COMPANIES_FILE = Path(__file__).resolve().parents[1] / "data" / "companies.csv"
 
 
 def load_companies():
-    """Load enabled companies from the CSV registry."""
+    """Load enabled companies from the platform-managed registry."""
     with COMPANIES_FILE.open(encoding="utf-8-sig", newline="") as file:
         companies = list(csv.DictReader(file))
 
     return [
         company
         for company in companies
-        if company["enabled"].strip().lower() == "true"
+        if (company.get("enabled") or "").strip().lower() == "true"
     ]
 
 
 def process_jobs(jobs):
-    """Filter jobs, save new matches, and report results."""
-    matching_jobs = [
-        job
-        for job in jobs
-        if matches_role(job["title"])
-        and matches_location_or_remote(job["location"])
+    """
+    Save normalized jobs globally.
+
+    User-specific preferences are applied later in Discover and Personal
+    Alerts, never during global collection.
+    """
+    if not jobs:
+        print("Jobs fetched: 0")
+        print("New jobs saved: 0")
+        return
+
+    valid_jobs = [
+        job for job in jobs
+        if job.get("source") and job.get("source_job_id")
     ]
 
-    new_jobs = [job for job in matching_jobs if save_job(job)]
+    if not valid_jobs:
+        print("No valid normalized jobs to save.")
+        return
 
-    print(f"Matching jobs: {len(matching_jobs)}")
-    print(f"New jobs saved: {len(new_jobs)}")
-    print(f"Previously saved: {len(matching_jobs) - len(new_jobs)}")
+    new_count = save_jobs(valid_jobs)
+
+    # Refresh standardized metadata for the jobs saved in the shared database.
+    save_job_metadata(valid_jobs)
+
+    print(f"Normalized jobs: {len(valid_jobs)}")
+    print(f"New jobs saved: {new_count}")
+    print(f"Previously saved or updated: {len(valid_jobs) - new_count}")
 
 
 def main():
     initialize_database()
+    initialize_job_preferences_schema()
+
+    companies = load_companies()
+
+    print(f"Enabled companies in registry: {len(companies)}")
 
     # Greenhouse and Lever
-    for company in load_companies():
-        source_type = company["source_type"].strip().lower()
-        company_name = company["company_name"].strip()
-        board_token = company["board_token"].strip()
+    for company in companies:
+        source_type = (company.get("source_type") or "").strip().lower()
+        company_name = (company.get("company_name") or "").strip()
+        board_token = (company.get("board_token") or "").strip()
 
         if source_type not in ("greenhouse", "lever"):
             continue
@@ -124,7 +145,6 @@ def main():
                 normalized_jobs = [
                     normalize_greenhouse_job(job) for job in raw_jobs
                 ]
-
             else:
                 raw_jobs = fetch_lever_jobs(board_token)
                 normalized_jobs = [
@@ -147,44 +167,21 @@ def main():
             normalize_hiretik_job(job) for job in raw_jobs
         ]
 
-        excluded_seniority = (
-            "senior",
-            "staff",
-            "principal",
-            "lead",
-            "director",
-            "manager",
-            "executive",
-            "head",
-            "vice president",
-            "c-level",
-            "vp",
-        )
-
-        eligible_jobs = [
-            job
-            for job in normalized_jobs
-            if not any(
-                level in (job.get("seniority") or "").lower()
-                for level in excluded_seniority
-            )
-        ]
-
         print(f"Jobs fetched: {len(raw_jobs)}")
-        process_jobs(eligible_jobs)
+        process_jobs(normalized_jobs)
 
     except Exception as error:
         print(f"Could not fetch HireTik: {error}")
 
     # Workday employers
-    for company in load_companies():
-        if company["source_type"].strip().lower() != "workday":
+    for company in companies:
+        if (company.get("source_type") or "").strip().lower() != "workday":
             continue
 
-        company_name = company["company_name"].strip()
-        tenant = company["tenant"].strip()
-        site = company["site"].strip()
-        domain = company["domain"].strip()
+        company_name = (company.get("company_name") or "").strip()
+        tenant = (company.get("tenant") or "").strip()
+        site = (company.get("site") or "").strip()
+        domain = (company.get("domain") or "").strip()
 
         try:
             raw_jobs = fetch_workday_jobs(
@@ -204,6 +201,7 @@ def main():
                 for job in raw_jobs
             ]
 
+            print(f"\nChecking {company_name} (workday)")
             print(f"Jobs fetched: {len(raw_jobs)}")
             process_jobs(normalized_jobs)
 
@@ -211,22 +209,21 @@ def main():
             print(f"Could not fetch {company_name}: {error}")
 
     # Ashby employers
-    for company in load_companies():
-        if company["source_type"].strip().lower() != "ashby":
+    for company in companies:
+        if (company.get("source_type") or "").strip().lower() != "ashby":
             continue
 
-        company_name = company["company_name"].strip()
-        board_token = company["board_token"].strip()
+        company_name = (company.get("company_name") or "").strip()
+        board_token = (company.get("board_token") or "").strip()
 
         if not board_token:
-            print(f"Skipping {company_name}: missing board token")
+            print(f"Skipping {company_name}: missing Ashby board token")
             continue
 
         print(f"\nChecking {company_name} (ashby)")
 
         try:
             raw_jobs = fetch_ashby_jobs(board_token)
-
             normalized_jobs = [
                 normalize_ashby_job(job, company_name)
                 for job in raw_jobs
@@ -239,12 +236,12 @@ def main():
             print(f"Could not fetch {company_name}: {error}")
 
     # Workable employers
-    for company in load_companies():
-        if company["source_type"].strip().lower() != "workable":
+    for company in companies:
+        if (company.get("source_type") or "").strip().lower() != "workable":
             continue
 
-        company_name = company["company_name"].strip()
-        board_token = company["board_token"].strip()
+        company_name = (company.get("company_name") or "").strip()
+        board_token = (company.get("board_token") or "").strip()
 
         if not board_token:
             print(f"Skipping {company_name}: missing Workable board token")
@@ -254,7 +251,6 @@ def main():
 
         try:
             raw_jobs = fetch_workable_jobs(board_token)
-
             normalized_jobs = [
                 normalize_workable_job(job, company_name)
                 for job in raw_jobs
@@ -267,12 +263,12 @@ def main():
             print(f"Could not fetch {company_name}: {error}")
 
     # Recruitee employers
-    for company in load_companies():
-        if company["source_type"].strip().lower() != "recruitee":
+    for company in companies:
+        if (company.get("source_type") or "").strip().lower() != "recruitee":
             continue
 
-        company_name = company["company_name"].strip()
-        board_token = company["board_token"].strip()
+        company_name = (company.get("company_name") or "").strip()
+        board_token = (company.get("board_token") or "").strip()
 
         if not board_token:
             print(f"Skipping {company_name}: missing Recruitee board token")
@@ -282,7 +278,6 @@ def main():
 
         try:
             raw_jobs = fetch_recruitee_jobs(board_token)
-
             normalized_jobs = [
                 normalize_recruitee_job(job, company_name)
                 for job in raw_jobs
@@ -295,13 +290,13 @@ def main():
             print(f"Could not fetch {company_name}: {error}")
 
     # Personio employers
-    for company in load_companies():
-        if company["source_type"].strip().lower() != "personio":
+    for company in companies:
+        if (company.get("source_type") or "").strip().lower() != "personio":
             continue
 
-        company_name = company["company_name"].strip()
-        board_token = company["board_token"].strip()
-        careers_url = company["careers_url"].strip()
+        company_name = (company.get("company_name") or "").strip()
+        board_token = (company.get("board_token") or "").strip()
+        careers_url = (company.get("careers_url") or "").strip()
 
         if not board_token:
             print(f"Skipping {company_name}: missing Personio board token")
@@ -311,7 +306,6 @@ def main():
 
         try:
             raw_jobs = fetch_personio_jobs(board_token)
-
             normalized_jobs = [
                 normalize_personio_job(
                     job,
@@ -328,12 +322,12 @@ def main():
             print(f"Could not fetch {company_name}: {error}")
 
     # Rippling employers
-    for company in load_companies():
-        if company["source_type"].strip().lower() != "rippling":
+    for company in companies:
+        if (company.get("source_type") or "").strip().lower() != "rippling":
             continue
 
-        company_name = company["company_name"].strip()
-        board_token = company["board_token"].strip()
+        company_name = (company.get("company_name") or "").strip()
+        board_token = (company.get("board_token") or "").strip()
 
         if not board_token:
             print(f"Skipping {company_name}: missing Rippling token")
@@ -343,7 +337,6 @@ def main():
 
         try:
             raw_jobs = fetch_rippling_jobs(board_token)
-
             normalized_jobs = [
                 normalize_rippling_job(job, company_name)
                 for job in raw_jobs

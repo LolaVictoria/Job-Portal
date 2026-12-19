@@ -158,8 +158,10 @@ def get_current_user(request: Request) -> dict:
 def ensure_database_schema():
     """Apply additive table/index creation when the API starts."""
     from src.storage.database import initialize_database
+    from src.storage.preferences import initialize_job_preferences_schema
 
     initialize_database()
+    initialize_job_preferences_schema()
 
 
 # ---------------------------------------------------------------------
@@ -169,6 +171,7 @@ def ensure_database_schema():
 class ManualSearchRequest(BaseModel):
     query: str = Field(min_length=2, max_length=100)
     locations: list[str] = Field(default_factory=list, max_length=10)
+    job_titles: list[str] = Field(default_factory=list, max_length=5)
     sources: list[str] = Field(
         default_factory=lambda: [
             "workday",
@@ -186,6 +189,11 @@ class ManualSearchRequest(BaseModel):
     )
     limit: int = Field(default=100, ge=1, le=200)
     offset: int = Field(default=0, ge=0)
+
+
+class PreferenceUpdateRequest(BaseModel):
+    include_keywords: list[str] = Field(default_factory=list)
+    exclude_keywords: list[str] = Field(default_factory=list)
 
 
 class RegisterRequest(BaseModel):
@@ -248,6 +256,7 @@ class AlertCreateRequest(BaseModel):
     name: str = Field(min_length=2, max_length=100)
     query: str = Field(min_length=2, max_length=100)
     locations: list[str] = Field(default_factory=list, max_length=10)
+    job_titles: list[str] = Field(default_factory=list, max_length=5)
     sources: list[str] = Field(min_length=1, max_length=9)
     frequency: str = Field(default="daily")
 
@@ -295,6 +304,7 @@ class AlertUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=100)
     query: str | None = Field(default=None, min_length=2, max_length=100)
     locations: list[str] | None = Field(default=None, max_length=10)
+    job_titles: list[str] | None = Field(default=None, max_length=5)
     sources: list[str] | None = Field(default=None, min_length=1, max_length=9)
     frequency: str | None = None
     is_active: bool | None = None
@@ -483,72 +493,68 @@ def list_jobs(
     date_to: date | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    user: dict = Depends(get_current_user),
 ):
-    """List collected jobs with optional filters and pagination."""
+    """List collected jobs after applying the signed-in user's preferences."""
     if date_from and date_to and date_from > date_to:
         raise HTTPException(
             status_code=422,
             detail="date_from cannot be later than date_to.",
         )
 
-    conditions = []
-    params = []
-
-    if q:
-        conditions.append("(title ILIKE %s OR company ILIKE %s)")
-        pattern = f"%{q}%"
-        params.extend([pattern, pattern])
-
-    if location:
-        conditions.append("location ILIKE %s")
-        params.append(f"%{location}%")
-
-    if source:
-        conditions.append("source = %s")
-        params.append(source.strip().lower())
-
-    if date_from:
-        conditions.append("created_at >= %s")
-        params.append(date_from)
-
-    if date_to:
-        conditions.append("created_at < (%s::date + INTERVAL '1 day')")
-        params.append(date_to)
-
-    where_clause = (
-        f"WHERE {' AND '.join(conditions)}" if conditions else ""
-    )
+    from src.storage.preferences import list_user_jobs
 
     try:
-        with get_connection() as connection:
-            total = connection.execute(
-                f"SELECT COUNT(*) AS total FROM jobs {where_clause}",
-                params,
-            ).fetchone()["total"]
-
-            rows = connection.execute(
-                f"""
-                SELECT id, source, source_job_id, company, title, location,
-                       url, latest_url, created_at, notification_status
-                FROM jobs
-                {where_clause}
-                ORDER BY created_at DESC
-                LIMIT %s OFFSET %s
-                """,
-                [*params, limit, offset],
-            ).fetchall()
-
-        return {
-            "items": [dict(row) for row in rows],
-            "total": total,
-            "limit": limit,
-            "offset": offset,
-        }
+        return list_user_jobs(
+            user_id=user["id"],
+            q=q,
+            location=location,
+            source=source,
+            date_from=date_from,
+            date_to=date_to,
+            limit=limit,
+            offset=offset,
+        )
 
     except PsycopgError as exc:
         raise HTTPException(
             status_code=503,
             detail="The job database is currently unavailable.",
+        ) from exc
+
+
+@app.get("/api/preferences")
+def get_preferences(user: dict = Depends(get_current_user)):
+    """Return the signed-in user's shared job preferences."""
+    from src.storage.preferences import get_user_preferences
+
+    try:
+        return get_user_preferences(user["id"])
+    except PsycopgError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Could not retrieve your preferences right now.",
+        ) from exc
+
+
+@app.put("/api/preferences")
+def save_preferences(
+    request: PreferenceUpdateRequest,
+    user: dict = Depends(get_current_user),
+):
+    """Replace the signed-in user's shared include/exclude keywords."""
+    from src.storage.preferences import update_user_preferences
+
+    try:
+        return update_user_preferences(
+            user_id=user["id"],
+            include_keywords=request.include_keywords,
+            exclude_keywords=request.exclude_keywords,
+        )
+    except PsycopgError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Could not save your preferences right now.",
         ) from exc
 
 
@@ -563,6 +569,7 @@ def manual_job_search(request: ManualSearchRequest):
         return search_jobs(
             request.query,
             locations=request.locations,
+            job_titles=request.job_titles,
             sources=request.sources,
             limit=request.limit,
             offset=request.offset,
@@ -708,14 +715,15 @@ def create_alert(
     user: dict = Depends(get_current_user),
 ):
     """Create a personal recurring job alert."""
-    from src.storage.database import create_user_alert
+    from src.storage.preferences import create_user_alert_with_titles
 
     try:
-        alert = create_user_alert(
+        alert = create_user_alert_with_titles(
             user_id=user["id"],
             name=request.name,
             query=request.query,
             locations=request.locations,
+            job_titles=request.job_titles,
             sources=request.sources,
             frequency=request.frequency,
         )
@@ -754,12 +762,12 @@ def update_alert(
     user: dict = Depends(get_current_user),
 ):
     """Update an alert or pause/resume it."""
-    from src.storage.database import update_user_alert
+    from src.storage.preferences import update_user_alert_with_titles
 
     try:
         updates = request.model_dump(exclude_unset=True)
 
-        alert = update_user_alert(
+        alert = update_user_alert_with_titles(
             alert_id=alert_id,
             user_id=user["id"],
             **updates,

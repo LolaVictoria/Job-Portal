@@ -290,6 +290,113 @@ def save_job(job: dict) -> bool:
 
         return False
 
+def save_jobs(jobs: list[dict]) -> int:
+    """
+    Save a batch of normalized jobs using one database connection.
+
+    Returns the number of newly inserted jobs. Existing jobs with changed
+    URLs have their latest_url updated, while unchanged duplicates are ignored.
+    """
+    if not jobs:
+        return 0
+
+    # Deduplicate the batch before sending it to PostgreSQL.
+    # PostgreSQL cannot update the same conflict row twice in one INSERT.
+    unique_jobs = {}
+
+    for job in jobs:
+        source = str(job.get("source") or "").strip()
+        source_job_id = str(job.get("source_job_id") or "").strip()
+
+        if not source or not source_job_id:
+            continue
+
+        unique_jobs[(source, source_job_id)] = {
+            "source": source,
+            "source_job_id": source_job_id,
+            "company": str(job.get("company") or "").strip(),
+            "title": str(job.get("title") or "").strip(),
+            "location": str(job.get("location") or "").strip(),
+            "url": str(job.get("url") or "").strip(),
+        }
+
+    if not unique_jobs:
+        return 0
+
+    batch = list(unique_jobs.values())
+
+    sources = [job["source"] for job in batch]
+    source_job_ids = [job["source_job_id"] for job in batch]
+    companies = [job["company"] for job in batch]
+    titles = [job["title"] for job in batch]
+    locations = [job["location"] for job in batch]
+    urls = [job["url"] for job in batch]
+
+    with get_connection() as connection:
+        row = connection.execute("""
+            WITH incoming AS (
+                SELECT *
+                FROM UNNEST(
+                    %s::TEXT[],
+                    %s::TEXT[],
+                    %s::TEXT[],
+                    %s::TEXT[],
+                    %s::TEXT[],
+                    %s::TEXT[]
+                ) AS item(
+                    source,
+                    source_job_id,
+                    company,
+                    title,
+                    location,
+                    url
+                )
+            ),
+            saved AS (
+                INSERT INTO jobs (
+                    source,
+                    source_job_id,
+                    company,
+                    title,
+                    location,
+                    url
+                )
+                SELECT
+                    source,
+                    source_job_id,
+                    company,
+                    title,
+                    location,
+                    url
+                FROM incoming
+                ON CONFLICT (source, source_job_id)
+                DO UPDATE SET
+                    latest_url = EXCLUDED.url
+                WHERE jobs.url IS DISTINCT FROM EXCLUDED.url
+                RETURNING id, (xmax = 0) AS is_new
+            ),
+            queued AS (
+                INSERT INTO email_outbox (job_id)
+                SELECT id
+                FROM saved
+                WHERE is_new = TRUE
+                ON CONFLICT (job_id) DO NOTHING
+                RETURNING job_id
+            )
+            SELECT
+                COUNT(*) FILTER (WHERE is_new = TRUE) AS new_count,
+                (SELECT COUNT(*) FROM queued) AS queued_count
+            FROM saved
+        """, (
+            sources,
+            source_job_ids,
+            companies,
+            titles,
+            locations,
+            urls,
+        )).fetchone()
+
+        return int(row["new_count"] or 0)
 
 def get_saved_jobs() -> list[dict]:
     """Return all globally collected jobs."""
