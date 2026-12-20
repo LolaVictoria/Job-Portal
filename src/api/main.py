@@ -563,6 +563,7 @@ def health():
 # ---------------------------------------------------------------------
 
 
+
 @app.get("/api/jobs")
 def list_jobs(
     q: str | None = Query(default=None, min_length=1, max_length=120),
@@ -570,11 +571,16 @@ def list_jobs(
     source: str | None = Query(default=None, min_length=1, max_length=60),
     date_from: date | None = Query(default=None),
     date_to: date | None = Query(default=None),
+    seniority: str = Query(
+        default="all",
+        pattern="^(all|internship|entry|junior|mid|senior|lead|manager|director)$",
+    ),
+    exclude_keywords: list[str] | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     user: dict = Depends(get_current_user),
 ):
-    """List collected jobs after applying the signed-in user's preferences."""
+    """List collected jobs using the requested feed filters."""
     if date_from and date_to and date_from > date_to:
         raise HTTPException(
             status_code=422,
@@ -591,9 +597,17 @@ def list_jobs(
             source=source,
             date_from=date_from,
             date_to=date_to,
+            seniority=seniority,
+            exclude_keywords=exclude_keywords,
             limit=limit,
             offset=offset,
         )
+
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
 
     except PsycopgError as exc:
         raise HTTPException(

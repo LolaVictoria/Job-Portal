@@ -215,6 +215,7 @@ def matches_user_preferences(
     return True
 
 
+
 def list_user_jobs(
     user_id: int,
     *,
@@ -223,12 +224,44 @@ def list_user_jobs(
     source: str | None = None,
     date_from=None,
     date_to=None,
+    seniority: str = "all",
+    exclude_keywords: list[str] | None = None,
     limit: int = 25,
     offset: int = 0,
 ) -> dict:
-    """Return paginated Discover jobs after applying legacy shared preferences."""
+    """Return paginated jobs after applying the requested feed filters."""
     user_id = _require_user_id(user_id)
-    preferences = get_user_preferences(user_id)
+
+    allowed_seniority = {
+        "all",
+        "internship",
+        "entry",
+        "junior",
+        "mid",
+        "senior",
+        "lead",
+        "manager",
+        "director",
+    }
+
+    seniority = (seniority or "all").strip().lower()
+
+    if seniority not in allowed_seniority:
+        raise ValueError("Invalid seniority filter.")
+
+    cleaned_exclusions = []
+    seen_keywords = set()
+
+    for keyword in exclude_keywords or []:
+        cleaned = str(keyword).strip()
+        normalized = cleaned.casefold()
+
+        if cleaned and normalized not in seen_keywords:
+            seen_keywords.add(normalized)
+            cleaned_exclusions.append(cleaned)
+
+        if len(cleaned_exclusions) >= 20:
+            break
 
     conditions = []
     params = []
@@ -254,30 +287,64 @@ def list_user_jobs(
         conditions.append("created_at < (%s::date + INTERVAL '1 day')")
         params.append(date_to)
 
-    searchable = (
-        "LOWER(CONCAT_WS(' ', title, company, location, description, department))"
-    )
+    searchable = """
+        LOWER(CONCAT_WS(
+            ' ',
+            title,
+            company,
+            location,
+            description,
+            department,
+            employment_type,
+            workplace_type,
+            seniority
+        ))
+    """
 
-    include_keywords = preferences["include_keywords"]
-    exclude_keywords = preferences["exclude_keywords"]
-
-    if include_keywords:
+    if cleaned_exclusions:
         conditions.append(
-            f"EXISTS ("
-            f"SELECT 1 FROM UNNEST(%s::TEXT[]) AS keyword(value) "
-            f"WHERE POSITION(LOWER(keyword.value) IN {searchable}) > 0"
-            f")"
+            f"""
+            NOT EXISTS (
+                SELECT 1
+                FROM UNNEST(%s::TEXT[]) AS keyword(value)
+                WHERE POSITION(
+                    LOWER(keyword.value) IN {searchable}
+                ) > 0
+            )
+            """
         )
-        params.append(include_keywords)
+        params.append(cleaned_exclusions)
 
-    if exclude_keywords:
-        conditions.append(
-            f"NOT EXISTS ("
-            f"SELECT 1 FROM UNNEST(%s::TEXT[]) AS keyword(value) "
-            f"WHERE POSITION(LOWER(keyword.value) IN {searchable}) > 0"
-            f")"
+    seniority_title_patterns = {
+        "internship": ["%intern%", "%trainee%"],
+        "entry": ["%entry%", "%graduate%", "%new grad%"],
+        "junior": ["%junior%", "%jr.%"],
+        "mid": ["%mid-level%", "%mid level%", "%intermediate%"],
+        "senior": ["%senior%", "%sr.%"],
+        "lead": ["%lead%", "%principal%", "%staff%"],
+        "manager": ["%manager%", "%management%"],
+        "director": ["%director%", "%head of%"],
+    }
+
+    if seniority != "all":
+        title_patterns = seniority_title_patterns[seniority]
+        pattern_conditions = " OR ".join(
+            ["title ILIKE %s"] * len(title_patterns)
         )
-        params.append(exclude_keywords)
+
+        conditions.append(
+            f"""
+            (
+                LOWER(TRIM(COALESCE(seniority, ''))) = %s
+                OR (
+                    (seniority IS NULL OR TRIM(seniority) = '')
+                    AND ({pattern_conditions})
+                )
+            )
+            """
+        )
+        params.append(seniority)
+        params.extend(title_patterns)
 
     where_clause = (
         f"WHERE {' AND '.join(conditions)}"
@@ -294,7 +361,8 @@ def list_user_jobs(
             params,
         ).fetchone()
 
-        rows = connection.execute(f"""
+        rows = connection.execute(
+            f"""
             SELECT
                 id,
                 source,
@@ -322,11 +390,13 @@ def list_user_jobs(
             {where_clause}
             ORDER BY created_at DESC
             LIMIT %s OFFSET %s
-        """, [
-            *params,
-            safe_limit,
-            safe_offset,
-        ]).fetchall()
+            """,
+            [
+                *params,
+                safe_limit,
+                safe_offset,
+            ],
+        ).fetchall()
 
     return {
         "items": [dict(row) for row in rows],
@@ -334,7 +404,6 @@ def list_user_jobs(
         "limit": safe_limit,
         "offset": safe_offset,
     }
-
 
 def save_job_metadata(jobs: list[dict]) -> None:
     """Update available metadata without erasing existing useful values."""
