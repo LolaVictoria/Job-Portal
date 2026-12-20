@@ -1,5 +1,5 @@
 
-from src.search.manual_search import search_jobs
+from src.storage.preferences import find_jobs_for_personal_alert
 from src.storage.database import (
     get_due_user_alerts,
     save_alert_matches,
@@ -41,7 +41,7 @@ def build_personal_alert_email(
 
 
 def process_scheduled_alerts():
-    """Run due personal alerts using their own filters and email new matches."""
+    """Process due personal alerts using jobs already stored in Neon."""
     alerts = get_due_user_alerts()
 
     if not alerts:
@@ -58,19 +58,7 @@ def process_scheduled_alerts():
         try:
             print(f"Running alert: {alert.get('name', alert_id)}")
 
-            results = search_jobs(
-                alert["query"],
-                locations=alert.get("locations") or [],
-                job_titles=alert.get("job_titles") or [],
-                seniority=alert.get("seniority") or "all",
-                include_keywords=alert.get("include_keywords") or [],
-                exclude_keywords=alert.get("exclude_keywords") or [],
-                sources=alert.get("sources") or [],
-                limit=100,
-                offset=0,
-            )
-
-            matching_jobs = results.get("items", [])
+            matching_jobs = find_jobs_for_personal_alert(alert)
 
             new_matches = save_alert_matches(
                 alert_id,
@@ -115,10 +103,6 @@ def process_scheduled_alerts():
                         str(email_error),
                     )
                     raise
-
-            search_errors = results.get("errors")
-            if search_errors:
-                run_error = str(search_errors)[:2000]
 
         except Exception as error:
             run_error = str(error)[:2000]

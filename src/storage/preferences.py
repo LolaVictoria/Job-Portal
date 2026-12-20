@@ -2,6 +2,9 @@
 """Storage helpers for user-specific job preferences and search filters."""
 
 from src.storage.database import get_connection, _require_user_id
+import re
+from difflib import SequenceMatcher
+
 
 
 MAX_KEYWORDS = 20
@@ -713,3 +716,313 @@ def update_user_alert_with_titles(
         )).fetchone()
 
     return dict(row) if row else None
+
+
+
+
+def find_jobs_for_personal_alert(alert: dict) -> list[dict]:
+    """Find relevant jobs in Neon using occupation-aware title matching."""
+
+    import re
+    from difflib import SequenceMatcher
+
+    query = " ".join(str(alert.get("query") or "").casefold().split())
+
+    if not query:
+        return []
+
+    locations = [
+        item.casefold()
+        for item in clean_tags(alert.get("locations"))
+    ]
+    job_titles = [
+        item.casefold()
+        for item in clean_tags(alert.get("job_titles"))
+    ]
+    sources = [
+        item.casefold()
+        for item in clean_tags(alert.get("sources"))
+    ]
+    include_keywords = [
+        item.casefold()
+        for item in clean_keywords(alert.get("include_keywords"))
+    ]
+    exclude_keywords = [
+        item.casefold()
+        for item in clean_keywords(alert.get("exclude_keywords"))
+    ]
+
+    seniority = clean_seniority(alert.get("seniority"))
+
+    # Equivalent occupational terms used across different industries.
+    phrase_aliases = [
+        (r"\bhuman\s+resources\b", "hr"),
+        (r"\bback[- ]end\b", "backend"),
+        (r"\bserver[- ]side\b", "backend"),
+        (r"\bfront[- ]end\b", "frontend"),
+        (r"\bclient[- ]side\b", "frontend"),
+        (r"\bbusiness\s+development\b", "sales"),
+        (r"\bproduct\s+owner\b", "product manager"),
+        (r"\bcustomer\s+service\b", "customer support"),
+        (r"\btalent\s+acquisition\b", "recruitment"),
+        (r"\bpeople\s+operations\b", "hr"),
+        (r"\bpeople\s+and\s+culture\b", "hr"),
+        (r"\bfinancial\s+accountant\b", "accountant"),
+        (r"\baccounting\s+professional\b", "accountant"),
+    ]
+
+    # Shared terms for common occupational variations.
+    word_aliases = {
+        "developer": {"developer", "engineer", "programmer"},
+        "engineer": {"developer", "engineer", "programmer"},
+        "programmer": {"developer", "engineer", "programmer"},
+        "accountant": {"accountant", "accounting"},
+        "accounting": {"accountant", "accounting"},
+        "hr": {"hr", "human"},
+        "sales": {"sales", "selling"},
+        "recruiter": {"recruiter", "recruitment"},
+        "recruitment": {"recruiter", "recruitment"},
+        "designer": {"designer", "design"},
+        "analyst": {"analyst", "analysis"},
+        "administrator": {"administrator", "admin"},
+        "admin": {"administrator", "admin"},
+    }
+
+    ignored_words = {
+        "a", "an", "and", "or", "the", "of", "for",
+        "to", "in", "on", "with", "at", "by",
+    }
+
+    def normalize_text(value: str) -> str:
+        text = str(value or "").casefold()
+
+        for pattern, replacement in phrase_aliases:
+            text = re.sub(pattern, replacement, text)
+
+        return " ".join(re.findall(r"[a-z0-9]+", text))
+
+    def normalize_word(word: str) -> str:
+        if len(word) > 5 and word.endswith("ies"):
+            return word[:-3] + "y"
+
+        if len(word) > 5 and word.endswith("ing"):
+            return word[:-3]
+
+        if len(word) > 4 and word.endswith("ed"):
+            return word[:-2]
+
+        if len(word) > 4 and word.endswith("es"):
+            return word[:-2]
+
+        if len(word) > 3 and word.endswith("s"):
+            return word[:-1]
+
+        return word
+
+    def equivalent_words(word: str) -> set[str]:
+        word = normalize_word(word)
+        aliases = word_aliases.get(word, {word})
+
+        return {
+            normalize_word(alias)
+            for alias in aliases
+        }
+
+    def words_match(query_word: str, title_words: set[str]) -> bool:
+        accepted_words = equivalent_words(query_word)
+
+        for title_word in title_words:
+            normalized_title_word = normalize_word(title_word)
+
+            if normalized_title_word in accepted_words:
+                return True
+
+            if len(query_word) >= 6 and len(title_word) >= 6:
+                if SequenceMatcher(
+                    None,
+                    query_word,
+                    title_word,
+                ).ratio() >= 0.90:
+                    return True
+
+        return False
+
+    query_words = [
+        word
+        for word in normalize_text(query).split()
+        if word not in ignored_words
+    ]
+
+    if not query_words:
+        return []
+
+    def calculate_relevance(job: dict) -> int:
+        title_words = set(
+            normalize_text(job.get("title")).split()
+        )
+
+        if not title_words:
+            return 0
+
+        matched_words = sum(
+            words_match(word, title_words)
+            for word in query_words
+        )
+
+        total_words = len(query_words)
+        title_ratio = matched_words / total_words
+
+        # The job title must provide evidence for the search.
+        if total_words == 1 and matched_words == 0:
+            return 0
+
+        if total_words > 1 and title_ratio < 1:
+            return 0
+
+        normalized_title = normalize_text(job.get("title"))
+        normalized_query = normalize_text(query)
+
+        score = 80
+
+        if normalized_query in normalized_title:
+            score = 100
+        elif normalized_title.startswith(normalized_query):
+            score = 95
+
+        return score
+
+    seniority_patterns = {
+        "internship": r"\b(intern|internship|trainee)\b",
+        "entry": r"\b(entry|entry level|graduate|new grad)\b",
+        "junior": r"\b(junior|jr)\b",
+        "mid": r"\b(mid|mid level|intermediate)\b",
+        "senior": r"\b(senior|sr)\b",
+        "lead": r"\b(lead|principal|staff)\b",
+        "manager": r"\b(manager|management)\b",
+        "director": r"\b(director|head of)\b",
+    }
+
+    with get_connection() as connection:
+        rows = connection.execute("""
+            SELECT
+                source,
+                source_job_id,
+                company,
+                title,
+                location,
+                url,
+                latest_url,
+                apply_url,
+                description,
+                department,
+                employment_type,
+                workplace_type,
+                seniority,
+                is_remote,
+                published_at,
+                geo_restriction,
+                visa_sponsorship,
+                commitment,
+                location_eligibility
+            FROM jobs
+            ORDER BY created_at DESC
+        """).fetchall()
+
+    matching_jobs = []
+    seen = set()
+
+    for row in rows:
+        job = dict(row)
+
+        source = str(job.get("source") or "").casefold()
+        title = str(job.get("title") or "").casefold()
+        location = str(job.get("location") or "").casefold()
+
+        searchable_text = " ".join(
+            str(job.get(field) or "")
+            for field in (
+                "title",
+                "company",
+                "location",
+                "description",
+                "department",
+                "employment_type",
+                "workplace_type",
+                "seniority",
+            )
+        ).casefold()
+
+        if sources and source not in sources:
+            continue
+
+        if job_titles and not any(
+            selected in title
+            for selected in job_titles
+        ):
+            continue
+
+        if locations and not any(
+            selected in location
+            for selected in locations
+        ):
+            continue
+
+        if any(
+            keyword in searchable_text
+            for keyword in exclude_keywords
+        ):
+            continue
+
+        if include_keywords and not any(
+            keyword in searchable_text
+            for keyword in include_keywords
+        ):
+            continue
+
+        if seniority != "all":
+            metadata_seniority = str(
+                job.get("seniority") or ""
+            ).strip().casefold()
+
+            if metadata_seniority:
+                if metadata_seniority != seniority:
+                    continue
+            else:
+                pattern = seniority_patterns.get(seniority)
+
+                if pattern and not re.search(pattern, title):
+                    continue
+
+        score = calculate_relevance(job)
+
+        if score == 0:
+            continue
+
+        unique_key = (
+            source,
+            str(job.get("source_job_id") or ""),
+        )
+
+        if unique_key in seen:
+            continue
+
+        seen.add(unique_key)
+
+        job["url"] = (
+            job.get("apply_url")
+            or job.get("latest_url")
+            or job.get("url")
+            or ""
+        )
+
+        job["relevance_score"] = score
+        matching_jobs.append(job)
+
+    matching_jobs.sort(
+        key=lambda job: (
+            -job["relevance_score"],
+            str(job.get("title") or "").casefold(),
+        )
+    )
+
+    return matching_jobs
