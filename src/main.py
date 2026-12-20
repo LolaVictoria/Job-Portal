@@ -85,7 +85,14 @@ def load_companies():
     ]
 
 
-def process_jobs(jobs):
+def record_failure(failures: list[str], name: str, error) -> None:
+    """Record a collection failure without stopping other companies."""
+    message = f"{name}: {error}"
+    failures.append(message)
+    print(f"FAILED - {message}")
+
+
+def process_jobs(jobs, source_label: str, failures: list[str]) -> None:
     """
     Save normalized jobs globally.
 
@@ -99,16 +106,22 @@ def process_jobs(jobs):
 
     valid_jobs = [
         job for job in jobs
-        if job.get("source") and job.get("source_job_id")
+        if job
+        and job.get("source")
+        and job.get("source_job_id")
     ]
 
     if not valid_jobs:
-        print("No valid normalized jobs to save.")
+        record_failure(
+            failures,
+            source_label,
+            "Fetched jobs produced no valid normalized records.",
+        )
         return
 
+    # Database and metadata failures are allowed to reach the caller,
+    # where they are recorded against the relevant company or source.
     new_count = save_jobs(valid_jobs)
-
-    # Refresh standardized metadata for the jobs saved in the shared database.
     save_job_metadata(valid_jobs)
 
     print(f"Normalized jobs: {len(valid_jobs)}")
@@ -121,6 +134,7 @@ def main():
     initialize_job_preferences_schema()
 
     companies = load_companies()
+    failures = []
 
     print(f"Enabled companies in registry: {len(companies)}")
 
@@ -134,7 +148,11 @@ def main():
             continue
 
         if not board_token:
-            print(f"Skipping {company_name}: missing board token")
+            record_failure(
+                failures,
+                company_name or source_type,
+                "Missing board token.",
+            )
             continue
 
         print(f"\nChecking {company_name} ({source_type})")
@@ -153,10 +171,10 @@ def main():
                 ]
 
             print(f"Jobs fetched: {len(raw_jobs)}")
-            process_jobs(normalized_jobs)
+            process_jobs(normalized_jobs, company_name, failures)
 
         except Exception as error:
-            print(f"Could not fetch {company_name}: {error}")
+            record_failure(failures, company_name, error)
 
     # HireTik
     print("\nChecking HireTik")
@@ -168,10 +186,10 @@ def main():
         ]
 
         print(f"Jobs fetched: {len(raw_jobs)}")
-        process_jobs(normalized_jobs)
+        process_jobs(normalized_jobs, "HireTik", failures)
 
     except Exception as error:
-        print(f"Could not fetch HireTik: {error}")
+        record_failure(failures, "HireTik", error)
 
     # Workday employers
     for company in companies:
@@ -203,10 +221,10 @@ def main():
 
             print(f"\nChecking {company_name} (workday)")
             print(f"Jobs fetched: {len(raw_jobs)}")
-            process_jobs(normalized_jobs)
+            process_jobs(normalized_jobs, company_name, failures)
 
         except Exception as error:
-            print(f"Could not fetch {company_name}: {error}")
+            record_failure(failures, company_name, error)
 
     # Ashby employers
     for company in companies:
@@ -217,7 +235,11 @@ def main():
         board_token = (company.get("board_token") or "").strip()
 
         if not board_token:
-            print(f"Skipping {company_name}: missing Ashby board token")
+            record_failure(
+                failures,
+                company_name or "Ashby",
+                "Missing Ashby board token.",
+            )
             continue
 
         print(f"\nChecking {company_name} (ashby)")
@@ -230,10 +252,10 @@ def main():
             ]
 
             print(f"Jobs fetched: {len(raw_jobs)}")
-            process_jobs(normalized_jobs)
+            process_jobs(normalized_jobs, company_name, failures)
 
         except Exception as error:
-            print(f"Could not fetch {company_name}: {error}")
+            record_failure(failures, company_name, error)
 
     # Workable employers
     for company in companies:
@@ -244,7 +266,11 @@ def main():
         board_token = (company.get("board_token") or "").strip()
 
         if not board_token:
-            print(f"Skipping {company_name}: missing Workable board token")
+            record_failure(
+                failures,
+                company_name or "Workable",
+                "Missing Workable board token.",
+            )
             continue
 
         print(f"\nChecking {company_name} (workable)")
@@ -257,10 +283,10 @@ def main():
             ]
 
             print(f"Jobs fetched: {len(raw_jobs)}")
-            process_jobs(normalized_jobs)
+            process_jobs(normalized_jobs, company_name, failures)
 
         except Exception as error:
-            print(f"Could not fetch {company_name}: {error}")
+            record_failure(failures, company_name, error)
 
     # Recruitee employers
     for company in companies:
@@ -271,7 +297,11 @@ def main():
         board_token = (company.get("board_token") or "").strip()
 
         if not board_token:
-            print(f"Skipping {company_name}: missing Recruitee board token")
+            record_failure(
+                failures,
+                company_name or "Recruitee",
+                "Missing Recruitee board token.",
+            )
             continue
 
         print(f"\nChecking {company_name} (recruitee)")
@@ -284,10 +314,10 @@ def main():
             ]
 
             print(f"Jobs fetched: {len(raw_jobs)}")
-            process_jobs(normalized_jobs)
+            process_jobs(normalized_jobs, company_name, failures)
 
         except Exception as error:
-            print(f"Could not fetch {company_name}: {error}")
+            record_failure(failures, company_name, error)
 
     # Personio employers
     for company in companies:
@@ -299,7 +329,11 @@ def main():
         careers_url = (company.get("careers_url") or "").strip()
 
         if not board_token:
-            print(f"Skipping {company_name}: missing Personio board token")
+            record_failure(
+                failures,
+                company_name or "Personio",
+                "Missing Personio board token.",
+            )
             continue
 
         print(f"\nChecking {company_name} (personio)")
@@ -316,10 +350,10 @@ def main():
             ]
 
             print(f"Jobs fetched: {len(raw_jobs)}")
-            process_jobs(normalized_jobs)
+            process_jobs(normalized_jobs, company_name, failures)
 
         except Exception as error:
-            print(f"Could not fetch {company_name}: {error}")
+            record_failure(failures, company_name, error)
 
     # Rippling employers
     for company in companies:
@@ -330,7 +364,11 @@ def main():
         board_token = (company.get("board_token") or "").strip()
 
         if not board_token:
-            print(f"Skipping {company_name}: missing Rippling token")
+            record_failure(
+                failures,
+                company_name or "Rippling",
+                "Missing Rippling token.",
+            )
             continue
 
         print(f"\nChecking {company_name} (rippling)")
@@ -343,10 +381,25 @@ def main():
             ]
 
             print(f"Jobs fetched: {len(raw_jobs)}")
-            process_jobs(normalized_jobs)
+            process_jobs(normalized_jobs, company_name, failures)
 
         except Exception as error:
-            print(f"Could not fetch {company_name}: {error}")
+            record_failure(failures, company_name, error)
+
+    # Final collection report
+    print("\n" + "=" * 50)
+    print("JOB COLLECTION SUMMARY")
+    print("=" * 50)
+
+    if failures:
+        print(f"Collection failures: {len(failures)}")
+
+        for failure in failures:
+            print(f"- {failure}")
+
+        raise SystemExit(1)
+
+    print("All collection tasks completed successfully.")
 
 
 if __name__ == "__main__":

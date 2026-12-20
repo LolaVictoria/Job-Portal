@@ -955,11 +955,25 @@ def find_jobs_for_personal_alert(alert: dict) -> list[dict]:
         if sources and source not in sources:
             continue
 
-        if job_titles and not any(
-            selected in title
-            for selected in job_titles
-        ):
-            continue
+        if job_titles:
+            title_words = set(re.findall(r"[a-z0-9]+", title))
+
+            title_aliases = {
+                "developer": {"developer", "engineer", "programmer"},
+                "engineer": {"developer", "engineer", "programmer"},
+                "programmer": {"developer", "engineer", "programmer"},
+            }
+
+            def matches_selected_title(selected):
+                selected_words = re.findall(r"[a-z0-9]+", selected)
+
+                return bool(selected_words) and all(
+                    title_aliases.get(word, {word}) & title_words
+                    for word in selected_words
+                )
+
+            if not any(matches_selected_title(selected) for selected in job_titles):
+                continue
 
         if locations and not any(
             selected in location

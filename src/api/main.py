@@ -212,24 +212,69 @@ class ManualSearchRequest(BaseModel):
     include_keywords: list[str] = Field(default_factory=list, max_length=20)
     exclude_keywords: list[str] = Field(default_factory=list, max_length=20)
     sources: list[str] = Field(
-        default_factory=lambda: [
-            "workday",
-            "greenhouse",
-            "lever",
-            "ashby",
-            "workable",
-            "recruitee",
-            "personio",
-            "rippling",
-            "hiretik",
-        ],
+        default_factory=lambda: sorted(ALLOWED_SOURCES),
         min_length=1,
         max_length=9,
     )
     limit: int = Field(default=100, ge=1, le=200)
     offset: int = Field(default=0, ge=0)
 
+    @field_validator("seniority")
+    @classmethod
+    def validate_seniority(cls, value: str) -> str:
+        value = value.strip().lower()
 
+        if value not in ALLOWED_SENIORITY:
+            raise ValueError("Select a valid seniority level.")
+
+        return value
+
+    @field_validator("locations", "job_titles")
+    @classmethod
+    def clean_search_tags(cls, values: list[str]) -> list[str]:
+        cleaned = []
+        seen = set()
+
+        for value in values:
+            item = " ".join(value.split())
+            normalized = item.casefold()
+
+            if item and normalized not in seen:
+                cleaned.append(item)
+                seen.add(normalized)
+
+        return cleaned
+
+    @field_validator("include_keywords", "exclude_keywords")
+    @classmethod
+    def clean_search_keywords(cls, values: list[str]) -> list[str]:
+        return clean_keyword_values(values)
+
+    @field_validator("sources")
+    @classmethod
+    def validate_sources(cls, values: list[str]) -> list[str]:
+        cleaned = list(
+            dict.fromkeys(
+                source.strip().lower()
+                for source in values
+                if source.strip()
+            )
+        )
+
+        invalid = set(cleaned) - ALLOWED_SOURCES
+
+        if invalid:
+            raise ValueError(
+                f"Unsupported job sources: {', '.join(sorted(invalid))}"
+            )
+
+        if not cleaned:
+            raise ValueError("Select at least one job source.")
+
+        return cleaned
+    
+    
+    
 class PreferenceUpdateRequest(BaseModel):
     include_keywords: list[str] = Field(default_factory=list)
     exclude_keywords: list[str] = Field(default_factory=list)
@@ -682,8 +727,11 @@ def manual_job_search(request: ManualSearchRequest):
 
 
 @app.post("/api/saved-jobs/extract")
-def extract_external_job(request: ExtractJobRequest):
-    """Preview extracted details. This endpoint never saves a job."""
+def extract_external_job(
+    request: ExtractJobRequest,
+    user: dict = Depends(get_current_user),
+):
+    """Preview extracted details for an authenticated user. Never saves a job."""
     from src.services.job_extractor import extract_job_from_url
 
     try:
@@ -709,8 +757,7 @@ def extract_external_job(request: ExtractJobRequest):
                 "Enter the job details manually."
             ),
         ) from exc
-
-
+        
 @app.post("/api/saved-jobs", status_code=201)
 def save_user_job(
     request: SavedJobCreate,

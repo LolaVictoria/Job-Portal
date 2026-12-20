@@ -966,19 +966,39 @@ def delete_user_alert(alert_id: int, user_id: int) -> bool:
         return row is not None
 
 
+
 def get_due_user_alerts() -> list[dict]:
-    """Return active personal alerts whose next run time has arrived."""
+    """Atomically claim due alerts so concurrent scheduler runs skip them."""
     with get_connection() as connection:
         rows = connection.execute("""
+            WITH due AS (
+                SELECT id
+                FROM scheduled_alerts
+                WHERE is_active = TRUE
+                  AND next_run_at <= CURRENT_TIMESTAMP
+                ORDER BY next_run_at ASC
+                FOR UPDATE SKIP LOCKED
+            ),
+            claimed AS (
+                UPDATE scheduled_alerts AS a
+                SET
+                    next_run_at = CASE
+                        WHEN a.frequency = 'weekly'
+                            THEN CURRENT_TIMESTAMP + INTERVAL '7 days'
+                        ELSE CURRENT_TIMESTAMP + INTERVAL '1 day'
+                    END,
+                    updated_at = CURRENT_TIMESTAMP
+                FROM due
+                WHERE a.id = due.id
+                RETURNING a.*
+            )
             SELECT
-                a.*,
+                claimed.*,
                 u.email AS user_email,
                 u.full_name AS user_full_name
-            FROM scheduled_alerts a
-            JOIN users u ON u.id = a.user_id
-            WHERE a.is_active = TRUE
-              AND a.next_run_at <= CURRENT_TIMESTAMP
-            ORDER BY a.next_run_at ASC
+            FROM claimed
+            JOIN users u ON u.id = claimed.user_id
+            ORDER BY claimed.next_run_at ASC
         """).fetchall()
 
         return [dict(row) for row in rows]

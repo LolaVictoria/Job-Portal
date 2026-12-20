@@ -1,0 +1,143 @@
+def find_jobs_for_personal_alert(alert: dict) -> list[dict]:
+    """Find matching jobs from the shared database for one personal alert."""
+
+    query = " ".join(str(alert.get("query") or "").casefold().split())
+    query_words = query.split()
+
+    locations = [item.casefold() for item in clean_tags(alert.get("locations"))]
+    job_titles = [item.casefold() for item in clean_tags(alert.get("job_titles"))]
+    sources = [item.casefold() for item in clean_tags(alert.get("sources"))]
+
+    include_keywords = [
+        item.casefold()
+        for item in clean_keywords(alert.get("include_keywords"))
+    ]
+    exclude_keywords = [
+        item.casefold()
+        for item in clean_keywords(alert.get("exclude_keywords"))
+    ]
+
+    seniority = clean_seniority(alert.get("seniority"))
+
+    seniority_patterns = {
+        "internship": ("intern", "trainee"),
+        "entry": ("entry", "graduate", "new grad"),
+        "junior": ("junior", "jr."),
+        "mid": ("mid-level", "mid level", "intermediate"),
+        "senior": ("senior", "sr."),
+        "lead": ("lead", "principal", "staff"),
+        "manager": ("manager", "management"),
+        "director": ("director", "head of"),
+    }
+
+    with get_connection() as connection:
+        rows = connection.execute("""
+            SELECT
+                source,
+                source_job_id,
+                company,
+                title,
+                location,
+                url,
+                latest_url,
+                apply_url,
+                description,
+                department,
+                employment_type,
+                workplace_type,
+                seniority,
+                is_remote,
+                published_at,
+                geo_restriction,
+                visa_sponsorship,
+                commitment,
+                location_eligibility
+            FROM jobs
+            ORDER BY created_at DESC
+        """).fetchall()
+
+    matching_jobs = []
+    seen = set()
+
+    for row in rows:
+        job = dict(row)
+
+        source = str(job.get("source") or "").casefold()
+        title = str(job.get("title") or "").casefold()
+        company = str(job.get("company") or "").casefold()
+        location = str(job.get("location") or "").casefold()
+
+        searchable_text = " ".join(
+            str(job.get(field) or "")
+            for field in (
+                "title",
+                "company",
+                "location",
+                "description",
+                "department",
+                "employment_type",
+                "workplace_type",
+                "seniority",
+            )
+        ).casefold()
+
+        if sources and source not in sources:
+            continue
+
+        # Match all query words against the job title.
+        if query_words and not all(word in title for word in query_words):
+            continue
+
+        # A selected job title is an additional title restriction.
+        if job_titles and not any(item in title for item in job_titles):
+            continue
+
+        # At least one selected location must match.
+        if locations and not any(item in location for item in locations):
+            continue
+
+        # Exclusions always take priority.
+        if any(keyword in searchable_text for keyword in exclude_keywords):
+            continue
+
+        # Include keywords use match-any behaviour.
+        if include_keywords and not any(
+            keyword in searchable_text for keyword in include_keywords
+        ):
+            continue
+
+        # Use metadata first, then fall back to title matching.
+        if seniority != "all":
+            metadata_seniority = str(
+                job.get("seniority") or ""
+            ).strip().casefold()
+
+            if metadata_seniority:
+                if metadata_seniority != seniority:
+                    continue
+            elif not any(
+                pattern in title
+                for pattern in seniority_patterns[seniority]
+            ):
+                continue
+
+        unique_key = (
+            source,
+            str(job.get("source_job_id") or ""),
+        )
+
+        if unique_key in seen:
+            continue
+
+        seen.add(unique_key)
+
+        job["url"] = (
+            job.get("apply_url")
+            or job.get("latest_url")
+            or job.get("url")
+            or ""
+        )
+
+        matching_jobs.append(job)
+
+    return matching_jobs
