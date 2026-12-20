@@ -8,48 +8,7 @@ from src.storage.database import (
     record_alert_email_failure,
     complete_user_alert_run,
 )
-from src.storage.preferences import (
-    get_user_preferences,
-    matches_user_preferences,
-    clean_tags,
-)
 from src.notifications.send_email import send_email
-
-
-def matches_alert_titles(job: dict, job_titles: list[str] | None) -> bool:
-    """Match a job against the optional title tags configured for an alert."""
-    titles = clean_tags(job_titles)
-
-    if not titles:
-        return True
-
-    job_title = str(job.get("title") or "").casefold()
-
-    return any(
-        title.casefold() in job_title
-        for title in titles
-    )
-
-
-def filter_alert_jobs(
-    jobs: list[dict],
-    preferences: dict,
-    job_titles: list[str] | None,
-) -> list[dict]:
-    """Apply shared user preferences and alert-specific title tags."""
-    include_keywords = preferences.get("include_keywords") or []
-    exclude_keywords = preferences.get("exclude_keywords") or []
-
-    return [
-        job
-        for job in jobs
-        if matches_user_preferences(
-            job,
-            include_keywords=include_keywords,
-            exclude_keywords=exclude_keywords,
-        )
-        and matches_alert_titles(job, job_titles)
-    ]
 
 
 def build_personal_alert_email(
@@ -74,15 +33,15 @@ def build_personal_alert_email(
             "",
         ])
 
-    lines.extend([
+    lines.append(
         "You can view and manage your personal job alerts in Job Space Portal."
-    ])
+    )
 
     return subject, "\n".join(lines)
 
 
 def process_scheduled_alerts():
-    """Run due personal alerts and email users their new matches."""
+    """Run due personal alerts using their own filters and email new matches."""
     alerts = get_due_user_alerts()
 
     if not alerts:
@@ -93,30 +52,25 @@ def process_scheduled_alerts():
 
     for alert in alerts:
         alert_id = alert["id"]
-        user_id = alert["user_id"]
         run_error = None
         pending_match_ids = []
 
         try:
             print(f"Running alert: {alert.get('name', alert_id)}")
 
-            preferences = get_user_preferences(user_id)
-
             results = search_jobs(
                 alert["query"],
                 locations=alert.get("locations") or [],
+                job_titles=alert.get("job_titles") or [],
+                seniority=alert.get("seniority") or "all",
+                include_keywords=alert.get("include_keywords") or [],
+                exclude_keywords=alert.get("exclude_keywords") or [],
                 sources=alert.get("sources") or [],
                 limit=100,
                 offset=0,
             )
 
-            fetched_jobs = results.get("items", [])
-
-            matching_jobs = filter_alert_jobs(
-                fetched_jobs,
-                preferences,
-                alert.get("job_titles") or [],
-            )
+            matching_jobs = results.get("items", [])
 
             new_matches = save_alert_matches(
                 alert_id,
@@ -124,9 +78,9 @@ def process_scheduled_alerts():
             )
 
             print(
-                f"Alert {alert_id}: fetched {len(fetched_jobs)} job(s), "
-                f"{len(matching_jobs)} matched preferences, "
-                f"saved {new_matches} new match(es)."
+                f"Alert {alert_id}: "
+                f"{len(matching_jobs)} job(s) matched its filters, "
+                f"{new_matches} new match(es) saved."
             )
 
             # Include previously saved matches whose email delivery failed.

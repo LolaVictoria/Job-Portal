@@ -70,6 +70,41 @@ ALLOWED_SOURCES = {
     "hiretik",
 }
 
+ALLOWED_SENIORITY = {
+    "all",
+    "internship",
+    "entry",
+    "junior",
+    "mid",
+    "senior",
+    "lead",
+    "manager",
+    "director",
+}
+
+MAX_KEYWORDS = 20
+
+
+def clean_keyword_values(values: list[str] | None) -> list[str]:
+    """Trim keywords and remove case-insensitive duplicates."""
+    result = []
+    seen = set()
+
+    for value in values or []:
+        keyword = " ".join(str(value or "").split())
+        normalized = keyword.casefold()
+
+        if keyword and normalized not in seen:
+            result.append(keyword)
+            seen.add(normalized)
+
+    if len(result) > MAX_KEYWORDS:
+        raise ValueError(
+            f"Select no more than {MAX_KEYWORDS} keywords in each keyword field."
+        )
+
+    return result
+
 
 def set_csrf_cookie(response: Response, token: str) -> None:
     response.set_cookie(
@@ -168,10 +203,14 @@ def ensure_database_schema():
 # Request models
 # ---------------------------------------------------------------------
 
+
 class ManualSearchRequest(BaseModel):
     query: str = Field(min_length=2, max_length=100)
     locations: list[str] = Field(default_factory=list, max_length=10)
     job_titles: list[str] = Field(default_factory=list, max_length=5)
+    seniority: str = Field(default="all", max_length=30)
+    include_keywords: list[str] = Field(default_factory=list, max_length=20)
+    exclude_keywords: list[str] = Field(default_factory=list, max_length=20)
     sources: list[str] = Field(
         default_factory=lambda: [
             "workday",
@@ -257,6 +296,9 @@ class AlertCreateRequest(BaseModel):
     query: str = Field(min_length=2, max_length=100)
     locations: list[str] = Field(default_factory=list, max_length=10)
     job_titles: list[str] = Field(default_factory=list, max_length=5)
+    seniority: str = Field(default="all", max_length=30)
+    include_keywords: list[str] = Field(default_factory=list, max_length=20)
+    exclude_keywords: list[str] = Field(default_factory=list, max_length=20)
     sources: list[str] = Field(min_length=1, max_length=9)
     frequency: str = Field(default="daily")
 
@@ -280,19 +322,32 @@ class AlertCreateRequest(BaseModel):
 
         return value
 
+    @field_validator("seniority")
+    @classmethod
+    def validate_seniority(cls, value: str) -> str:
+        value = value.strip().lower()
+
+        if value not in ALLOWED_SENIORITY:
+            raise ValueError("Select a valid seniority level.")
+
+        return value
+
+    @field_validator("include_keywords", "exclude_keywords")
+    @classmethod
+    def clean_keywords(cls, value: list[str]) -> list[str]:
+        return clean_keyword_values(value)
+
     @field_validator("sources")
     @classmethod
     def validate_sources(cls, value: list[str]) -> list[str]:
-        cleaned = list(dict.fromkeys(
-            source.strip().lower() for source in value if source.strip()
-        ))
+        cleaned = list(
+            dict.fromkeys(source.strip().lower() for source in value if source.strip())
+        )
 
         invalid = set(cleaned) - ALLOWED_SOURCES
 
         if invalid:
-            raise ValueError(
-                f"Unsupported job sources: {', '.join(sorted(invalid))}"
-            )
+            raise ValueError(f"Unsupported job sources: {', '.join(sorted(invalid))}")
 
         if not cleaned:
             raise ValueError("Select at least one job source.")
@@ -305,6 +360,9 @@ class AlertUpdateRequest(BaseModel):
     query: str | None = Field(default=None, min_length=2, max_length=100)
     locations: list[str] | None = Field(default=None, max_length=10)
     job_titles: list[str] | None = Field(default=None, max_length=5)
+    seniority: str | None = Field(default=None, max_length=30)
+    include_keywords: list[str] | None = Field(default=None, max_length=20)
+    exclude_keywords: list[str] | None = Field(default=None, max_length=20)
     sources: list[str] | None = Field(default=None, min_length=1, max_length=9)
     frequency: str | None = None
     is_active: bool | None = None
@@ -321,6 +379,30 @@ class AlertUpdateRequest(BaseModel):
             raise ValueError("This field cannot be empty.")
 
         return value
+
+    @field_validator("seniority")
+    @classmethod
+    def validate_optional_seniority(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+
+        value = value.strip().lower()
+
+        if value not in ALLOWED_SENIORITY:
+            raise ValueError("Select a valid seniority level.")
+
+        return value
+
+    @field_validator("include_keywords", "exclude_keywords")
+    @classmethod
+    def clean_optional_keywords(
+        cls,
+        value: list[str] | None,
+    ) -> list[str] | None:
+        if value is None:
+            return value
+
+        return clean_keyword_values(value)
 
     @field_validator("frequency")
     @classmethod
@@ -344,16 +426,14 @@ class AlertUpdateRequest(BaseModel):
         if value is None:
             return value
 
-        cleaned = list(dict.fromkeys(
-            source.strip().lower() for source in value if source.strip()
-        ))
+        cleaned = list(
+            dict.fromkeys(source.strip().lower() for source in value if source.strip())
+        )
 
         invalid = set(cleaned) - ALLOWED_SOURCES
 
         if invalid:
-            raise ValueError(
-                f"Unsupported job sources: {', '.join(sorted(invalid))}"
-            )
+            raise ValueError(f"Unsupported job sources: {', '.join(sorted(invalid))}")
 
         if not cleaned:
             raise ValueError("Select at least one job source.")
@@ -364,6 +444,7 @@ class AlertUpdateRequest(BaseModel):
 # ---------------------------------------------------------------------
 # Authentication
 # ---------------------------------------------------------------------
+
 
 @app.post("/api/auth/register", status_code=201)
 def register(request: RegisterRequest, response: Response):
@@ -404,12 +485,9 @@ def login(request: LoginRequest, response: Response):
     try:
         user_record = get_user_by_email(request.email)
 
-        if (
-            not user_record
-            or not verify_password(
-                request.password,
-                user_record["password_hash"],
-            )
+        if not user_record or not verify_password(
+            request.password,
+            user_record["password_hash"],
         ):
             raise HTTPException(
                 status_code=401,
@@ -483,6 +561,7 @@ def health():
 # ---------------------------------------------------------------------
 # Global collected jobs
 # ---------------------------------------------------------------------
+
 
 @app.get("/api/jobs")
 def list_jobs(
@@ -562,6 +641,7 @@ def save_preferences(
 # Manual search
 # ---------------------------------------------------------------------
 
+
 @app.post("/api/search")
 def manual_job_search(request: ManualSearchRequest):
     """Search public job boards without persisting manual search results."""
@@ -570,6 +650,9 @@ def manual_job_search(request: ManualSearchRequest):
             request.query,
             locations=request.locations,
             job_titles=request.job_titles,
+            seniority=request.seniority,
+            include_keywords=request.include_keywords,
+            exclude_keywords=request.exclude_keywords,
             sources=request.sources,
             limit=request.limit,
             offset=request.offset,
@@ -582,6 +665,7 @@ def manual_job_search(request: ManualSearchRequest):
 # ---------------------------------------------------------------------
 # Saved jobs
 # ---------------------------------------------------------------------
+
 
 @app.post("/api/saved-jobs/extract")
 def extract_external_job(request: ExtractJobRequest):
@@ -709,6 +793,7 @@ def delete_user_saved_job(
 # Personal scheduled alerts
 # ---------------------------------------------------------------------
 
+
 @app.post("/api/alerts", status_code=201)
 def create_alert(
     request: AlertCreateRequest,
@@ -726,6 +811,9 @@ def create_alert(
             job_titles=request.job_titles,
             sources=request.sources,
             frequency=request.frequency,
+            seniority=request.seniority,
+            include_keywords=request.include_keywords,
+            exclude_keywords=request.exclude_keywords,
         )
 
         return alert

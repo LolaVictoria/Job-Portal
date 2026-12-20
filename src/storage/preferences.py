@@ -4,6 +4,21 @@
 from src.storage.database import get_connection, _require_user_id
 
 
+MAX_KEYWORDS = 20
+
+ALLOWED_SENIORITY = {
+    "all",
+    "internship",
+    "entry",
+    "junior",
+    "mid",
+    "senior",
+    "lead",
+    "manager",
+    "director",
+}
+
+
 JOB_METADATA_COLUMNS = {
     "apply_url": "TEXT NOT NULL DEFAULT ''",
     "description": "TEXT NOT NULL DEFAULT ''",
@@ -45,6 +60,24 @@ def initialize_job_preferences_schema() -> None:
             NOT NULL DEFAULT ARRAY[]::TEXT[]
         """)
 
+        connection.execute("""
+            ALTER TABLE scheduled_alerts
+            ADD COLUMN IF NOT EXISTS seniority TEXT
+            NOT NULL DEFAULT 'all'
+        """)
+
+        connection.execute("""
+            ALTER TABLE scheduled_alerts
+            ADD COLUMN IF NOT EXISTS include_keywords TEXT[]
+            NOT NULL DEFAULT ARRAY[]::TEXT[]
+        """)
+
+        connection.execute("""
+            ALTER TABLE scheduled_alerts
+            ADD COLUMN IF NOT EXISTS exclude_keywords TEXT[]
+            NOT NULL DEFAULT ARRAY[]::TEXT[]
+        """)
+
 
 def clean_tags(values: list[str] | None) -> list[str]:
     """Trim tags and remove case-insensitive duplicates while preserving order."""
@@ -65,8 +98,33 @@ def clean_tags(values: list[str] | None) -> list[str]:
     return result
 
 
+def clean_keywords(values: list[str] | None) -> list[str]:
+    """Clean keywords and enforce the maximum keyword count."""
+    keywords = clean_tags(values)
+
+    if len(keywords) > MAX_KEYWORDS:
+        raise ValueError(
+            f"Select no more than {MAX_KEYWORDS} keywords in each keyword field."
+        )
+
+    return keywords
+
+
+def clean_seniority(value: str | None) -> str:
+    """Normalize and validate a seniority filter."""
+    seniority = str(value or "all").strip().lower()
+
+    if seniority not in ALLOWED_SENIORITY:
+        raise ValueError(
+            "Unsupported seniority. Choose all, internship, entry, junior, "
+            "mid, senior, lead, manager, or director."
+        )
+
+    return seniority
+
+
 def get_user_preferences(user_id: int) -> dict:
-    """Get shared include/exclude keywords for one user."""
+    """Get legacy shared include/exclude keyword preferences."""
     user_id = _require_user_id(user_id)
 
     with get_connection() as connection:
@@ -93,11 +151,11 @@ def update_user_preferences(
     include_keywords: list[str],
     exclude_keywords: list[str],
 ) -> dict:
-    """Replace a user's shared include/exclude keyword preferences."""
+    """Replace legacy shared include/exclude keyword preferences."""
     user_id = _require_user_id(user_id)
 
-    include_values = clean_tags(include_keywords)
-    exclude_values = clean_tags(exclude_keywords)
+    include_values = clean_keywords(include_keywords)
+    exclude_values = clean_keywords(exclude_keywords)
 
     with get_connection() as connection:
         row = connection.execute("""
@@ -127,7 +185,7 @@ def matches_user_preferences(
     include_keywords: list[str] | None = None,
     exclude_keywords: list[str] | None = None,
 ) -> bool:
-    """Apply shared keyword preferences; exclusions always take priority."""
+    """Apply legacy shared keyword preferences; exclusions take priority."""
     include_values = clean_tags(include_keywords)
     exclude_values = clean_tags(exclude_keywords)
 
@@ -168,7 +226,7 @@ def list_user_jobs(
     limit: int = 25,
     offset: int = 0,
 ) -> dict:
-    """Return paginated Discover jobs after applying shared user preferences."""
+    """Return paginated Discover jobs after applying legacy shared preferences."""
     user_id = _require_user_id(user_id)
     preferences = get_user_preferences(user_id)
 
@@ -276,7 +334,6 @@ def list_user_jobs(
         "limit": safe_limit,
         "offset": safe_offset,
     }
-
 
 
 def save_job_metadata(jobs: list[dict]) -> None:
@@ -398,8 +455,11 @@ def create_user_alert_with_titles(
     job_titles: list[str],
     sources: list[str],
     frequency: str = "daily",
+    seniority: str = "all",
+    include_keywords: list[str] | None = None,
+    exclude_keywords: list[str] | None = None,
 ) -> dict:
-    """Create a personal alert with up to ten locations and five job titles."""
+    """Create a personal alert with its own search filters."""
     user_id = _require_user_id(user_id)
 
     clean_name = " ".join(str(name or "").split())
@@ -411,6 +471,9 @@ def create_user_alert_with_titles(
         for item in clean_tags(sources)
     ]
     clean_frequency = str(frequency or "daily").strip().lower()
+    clean_level = clean_seniority(seniority)
+    clean_includes = clean_keywords(include_keywords)
+    clean_excludes = clean_keywords(exclude_keywords)
 
     if not clean_name or not clean_query:
         raise ValueError("An alert name and search query are required.")
@@ -437,9 +500,15 @@ def create_user_alert_with_titles(
                 job_titles,
                 sources,
                 frequency,
+                seniority,
+                include_keywords,
+                exclude_keywords,
                 next_run_at
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+            VALUES (
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                CURRENT_TIMESTAMP
+            )
             RETURNING *
         """, (
             user_id,
@@ -449,6 +518,9 @@ def create_user_alert_with_titles(
             clean_titles,
             clean_sources,
             clean_frequency,
+            clean_level,
+            clean_includes,
+            clean_excludes,
         )).fetchone()
 
     return dict(row)
@@ -465,8 +537,11 @@ def update_user_alert_with_titles(
     sources: list[str] | None = None,
     frequency: str | None = None,
     is_active: bool | None = None,
+    seniority: str | None = None,
+    include_keywords: list[str] | None = None,
+    exclude_keywords: list[str] | None = None,
 ) -> dict | None:
-    """Update a personal alert, enforcing location and title-tag limits."""
+    """Update an alert while preserving filters that were not supplied."""
     user_id = _require_user_id(user_id)
 
     with get_connection() as connection:
@@ -508,6 +583,19 @@ def update_user_alert_with_titles(
             if is_active is None
             else bool(is_active)
         )
+        new_seniority = clean_seniority(
+            seniority if seniority is not None else current["seniority"]
+        )
+        new_includes = clean_keywords(
+            include_keywords
+            if include_keywords is not None
+            else current["include_keywords"]
+        )
+        new_excludes = clean_keywords(
+            exclude_keywords
+            if exclude_keywords is not None
+            else current["exclude_keywords"]
+        )
 
         if not new_name or not new_query:
             raise ValueError("An alert name and search query are required.")
@@ -534,6 +622,9 @@ def update_user_alert_with_titles(
                 sources = %s,
                 frequency = %s,
                 is_active = %s,
+                seniority = %s,
+                include_keywords = %s,
+                exclude_keywords = %s,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = %s AND user_id = %s
             RETURNING *
@@ -545,6 +636,9 @@ def update_user_alert_with_titles(
             new_sources,
             new_frequency,
             new_active,
+            new_seniority,
+            new_includes,
+            new_excludes,
             alert_id,
             user_id,
         )).fetchone()

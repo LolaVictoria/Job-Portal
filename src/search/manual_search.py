@@ -46,6 +46,7 @@ MAX_BOARDS_PER_SEARCH = 80
 MAX_RESULTS_PER_BOARD = 150
 MAX_WORKERS = 8
 MAX_JOB_TITLES = 5
+MAX_KEYWORDS = 20
 
 TITLE_SYNONYMS = {
     ("software", "engineer"): [
@@ -53,6 +54,29 @@ TITLE_SYNONYMS = {
         ("software", "development", "engineer"),
         ("application", "developer"),
     ],
+}
+
+ALLOWED_SENIORITY = {
+    "all",
+    "internship",
+    "entry",
+    "junior",
+    "mid",
+    "senior",
+    "lead",
+    "manager",
+    "director",
+}
+
+SENIORITY_PATTERNS = {
+    "internship": r"\b(intern|internship|trainee)\b",
+    "entry": r"\b(entry(?:[- ]level)?|graduate|new grad)\b",
+    "junior": r"\b(junior|jr)\b",
+    "mid": r"\b(mid(?:[- ]level)?|intermediate)\b",
+    "senior": r"\b(senior|sr)\b",
+    "lead": r"\b(lead|principal|staff)\b",
+    "manager": r"\b(manager|management)\b",
+    "director": r"\b(director|head of)\b",
 }
 
 
@@ -75,6 +99,30 @@ def clean_job_titles(job_titles: list[str] | None) -> list[str]:
     if len(cleaned) > MAX_JOB_TITLES:
         raise ValueError(
             f"Select no more than {MAX_JOB_TITLES} job titles."
+        )
+
+    return cleaned
+
+
+def clean_keywords(keywords: list[str] | None) -> list[str]:
+    """Clean and deduplicate keyword filters."""
+    if isinstance(keywords, str):
+        keywords = [keywords]
+
+    cleaned = []
+    seen = set()
+
+    for value in keywords or []:
+        keyword = " ".join(str(value or "").split())
+        normalized = keyword.casefold()
+
+        if keyword and normalized not in seen:
+            cleaned.append(keyword)
+            seen.add(normalized)
+
+    if len(cleaned) > MAX_KEYWORDS:
+        raise ValueError(
+            f"Select no more than {MAX_KEYWORDS} keywords."
         )
 
     return cleaned
@@ -346,6 +394,81 @@ def _matches_location(
     )
 
 
+def _searchable_job_text(job: dict[str, Any]) -> str:
+    """Combine relevant job fields for keyword filtering."""
+    fields = (
+        "title",
+        "company",
+        "location",
+        "description",
+        "department",
+        "employment_type",
+        "workplace_type",
+        "seniority",
+    )
+
+    return _clean_text(" ".join(
+        str(job.get(field) or "")
+        for field in fields
+    ))
+
+
+def _matches_keywords(
+    job: dict[str, Any],
+    include_keywords: list[str],
+    exclude_keywords: list[str],
+) -> bool:
+    """Apply exclusions first, then require any included keyword."""
+    searchable_text = _searchable_job_text(job)
+
+    if any(
+        keyword.casefold() in searchable_text
+        for keyword in exclude_keywords
+    ):
+        return False
+
+    if include_keywords and not any(
+        keyword.casefold() in searchable_text
+        for keyword in include_keywords
+    ):
+        return False
+
+    return True
+
+
+def _normalize_seniority(value: Any) -> str | None:
+    """Convert common seniority labels into supported levels."""
+    text = _clean_text(value)
+
+    if not text:
+        return None
+
+    for level, pattern in SENIORITY_PATTERNS.items():
+        if re.search(pattern, text):
+            return level
+
+    return None
+
+
+def _matches_seniority(
+    job: dict[str, Any],
+    selected_seniority: str,
+) -> bool:
+    """Match seniority metadata, falling back to the job title."""
+    if selected_seniority == "all":
+        return True
+
+    metadata_level = _normalize_seniority(job.get("seniority"))
+
+    if metadata_level:
+        return metadata_level == selected_seniority
+
+    return (
+        _normalize_seniority(job.get("title"))
+        == selected_seniority
+    )
+
+
 def _fingerprint_text(value: Any) -> str:
     return re.sub(
         r"[^a-z0-9]+",
@@ -397,6 +520,9 @@ def search_jobs(
     *,
     locations: list[str] | None = None,
     job_titles: list[str] | None = None,
+    seniority: str = "all",
+    include_keywords: list[str] | None = None,
+    exclude_keywords: list[str] | None = None,
     sources: list[str] | None = None,
     limit: int = 100,
     offset: int = 0,
@@ -421,6 +547,14 @@ def search_jobs(
     ]
 
     selected_titles = clean_job_titles(job_titles)
+
+    seniority = (seniority or "all").strip().lower()
+
+    if seniority not in ALLOWED_SENIORITY:
+        raise ValueError("Unsupported seniority level.")
+
+    selected_include_keywords = clean_keywords(include_keywords)
+    selected_exclude_keywords = clean_keywords(exclude_keywords)
 
     jobs: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
@@ -458,6 +592,16 @@ def search_jobs(
                     if not _matches_job_titles(job, selected_titles):
                         continue
 
+                    if not _matches_seniority(job, seniority):
+                        continue
+
+                    if not _matches_keywords(
+                        job,
+                        selected_include_keywords,
+                        selected_exclude_keywords,
+                    ):
+                        continue
+
                     job["source"] = source
                     job["company"] = (
                         job.get("company") or board["company_name"]
@@ -493,6 +637,9 @@ def search_jobs(
         "query": query,
         "locations": locations,
         "job_titles": selected_titles,
+        "seniority": seniority,
+        "include_keywords": selected_include_keywords,
+        "exclude_keywords": selected_exclude_keywords,
         "sources": selected_sources,
         "boards_checked": completed,
         "total": total,
