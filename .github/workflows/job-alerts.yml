@@ -43,10 +43,3 @@ jobs:
       - name: Inspect database state
         run: |
           python -c "from src.storage.database import get_connection; c=get_connection(); print('Jobs:', c.execute('SELECT COUNT(*) AS n FROM jobs').fetchone()['n']); print('Pending outbox:', c.execute(\"SELECT COUNT(*) AS n FROM email_outbox WHERE status='PENDING'\").fetchone()['n']); c.close()"
-
-      - name: Send global email digest
-        run: python -m src.notifications.send_pending_digest
-        env:
-          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
-          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
-          ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
