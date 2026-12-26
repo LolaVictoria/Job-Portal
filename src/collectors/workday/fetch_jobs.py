@@ -1,5 +1,5 @@
 
-"""Fetch public Workday jobs, including full posting descriptions."""
+"""Fetch public Workday jobs, including optional full posting descriptions."""
 
 import warnings
 
@@ -13,8 +13,9 @@ def fetch_jobs(
     limit=20,
     max_jobs=500,
     search_text="",
+    fetch_details=True,
 ):
-    """Fetch job listings and enrich them with available posting details."""
+    """Fetch job listings and optionally enrich them with posting details."""
     base_url = f"https://{tenant}.{domain}"
     jobs_url = f"{base_url}/wday/cxs/{tenant}/{site}/jobs"
 
@@ -63,8 +64,11 @@ def fetch_jobs(
             if len(batch) < page_size:
                 break
 
-        # Workday's listing endpoint provides summaries. Fetch each
-        # posting's detail endpoint to obtain its full description.
+        # Manual Discover searches only need listing data.
+        if not fetch_details:
+            return jobs
+
+        # Fetch individual posting details for full descriptions.
         for job in jobs:
             external_path = job.get("externalPath")
 
@@ -93,8 +97,6 @@ def fetch_jobs(
                     if description:
                         job["jobDescription"] = description
 
-                    # Preserve other useful detail fields without
-                    # overwriting the original listing identifiers.
                     for key, value in posting_info.items():
                         if value not in (None, ""):
                             job.setdefault(key, value)

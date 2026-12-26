@@ -222,6 +222,7 @@ def _fetch_one(
             limit=20,
             max_jobs=MAX_RESULTS_PER_BOARD,
             search_text=query,
+            fetch_details=False,
         )
 
         return [
