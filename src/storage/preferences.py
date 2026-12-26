@@ -1,11 +1,8 @@
-
 """Storage helpers for user-specific job preferences and search filters."""
 
 from src.storage.database import get_connection, _require_user_id
 import re
 from difflib import SequenceMatcher
-
-
 
 MAX_KEYWORDS = 20
 
@@ -131,11 +128,14 @@ def get_user_preferences(user_id: int) -> dict:
     user_id = _require_user_id(user_id)
 
     with get_connection() as connection:
-        row = connection.execute("""
+        row = connection.execute(
+            """
             SELECT include_keywords, exclude_keywords
             FROM user_preferences
             WHERE user_id = %s
-        """, (user_id,)).fetchone()
+        """,
+            (user_id,),
+        ).fetchone()
 
     if not row:
         return {
@@ -161,7 +161,8 @@ def update_user_preferences(
     exclude_values = clean_keywords(exclude_keywords)
 
     with get_connection() as connection:
-        row = connection.execute("""
+        row = connection.execute(
+            """
             INSERT INTO user_preferences (
                 user_id, include_keywords, exclude_keywords
             )
@@ -171,11 +172,13 @@ def update_user_preferences(
                 exclude_keywords = EXCLUDED.exclude_keywords,
                 updated_at = CURRENT_TIMESTAMP
             RETURNING include_keywords, exclude_keywords
-        """, (
-            user_id,
-            include_values,
-            exclude_values,
-        )).fetchone()
+        """,
+            (
+                user_id,
+                include_values,
+                exclude_values,
+            ),
+        ).fetchone()
 
     return {
         "include_keywords": row["include_keywords"] or [],
@@ -203,20 +206,15 @@ def matches_user_preferences(
         )
     ).casefold()
 
-    if any(
-        keyword.casefold() in searchable_text
-        for keyword in exclude_values
-    ):
+    if any(keyword.casefold() in searchable_text for keyword in exclude_values):
         return False
 
     if include_values and not any(
-        keyword.casefold() in searchable_text
-        for keyword in include_values
+        keyword.casefold() in searchable_text for keyword in include_values
     ):
         return False
 
     return True
-
 
 
 def list_user_jobs(
@@ -305,8 +303,7 @@ def list_user_jobs(
     """
 
     if cleaned_exclusions:
-        conditions.append(
-            f"""
+        conditions.append(f"""
             NOT EXISTS (
                 SELECT 1
                 FROM UNNEST(%s::TEXT[]) AS keyword(value)
@@ -314,8 +311,7 @@ def list_user_jobs(
                     LOWER(keyword.value) IN {searchable}
                 ) > 0
             )
-            """
-        )
+            """)
         params.append(cleaned_exclusions)
 
     seniority_title_patterns = {
@@ -331,12 +327,9 @@ def list_user_jobs(
 
     if seniority != "all":
         title_patterns = seniority_title_patterns[seniority]
-        pattern_conditions = " OR ".join(
-            ["title ILIKE %s"] * len(title_patterns)
-        )
+        pattern_conditions = " OR ".join(["title ILIKE %s"] * len(title_patterns))
 
-        conditions.append(
-            f"""
+        conditions.append(f"""
             (
                 LOWER(TRIM(COALESCE(seniority, ''))) = %s
                 OR (
@@ -344,16 +337,11 @@ def list_user_jobs(
                     AND ({pattern_conditions})
                 )
             )
-            """
-        )
+            """)
         params.append(seniority)
         params.extend(title_patterns)
 
-    where_clause = (
-        f"WHERE {' AND '.join(conditions)}"
-        if conditions
-        else ""
-    )
+    where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
     safe_limit = max(1, min(int(limit), 100))
     safe_offset = max(0, int(offset))
@@ -408,6 +396,7 @@ def list_user_jobs(
         "offset": safe_offset,
     }
 
+
 def save_job_metadata(jobs: list[dict]) -> None:
     """Update available metadata without erasing existing useful values."""
     unique = {}
@@ -421,9 +410,7 @@ def save_job_metadata(jobs: list[dict]) -> None:
 
         workplace_value = job.get("workplace_type")
         workplace_type = (
-            str(workplace_value).strip().lower()
-            if workplace_value
-            else None
+            str(workplace_value).strip().lower() if workplace_value else None
         )
 
         is_remote = job.get("is_remote")
@@ -435,35 +422,27 @@ def save_job_metadata(jobs: list[dict]) -> None:
         unique[(source, source_job_id)] = {
             "source": source,
             "source_job_id": source_job_id,
-            "apply_url": str(
-                job.get("apply_url") or job.get("url") or ""
-            ).strip() or None,
+            "apply_url": str(job.get("apply_url") or job.get("url") or "").strip()
+            or None,
             "description": str(job.get("description") or "").strip() or None,
             "department": str(job.get("department") or "").strip() or None,
-            "employment_type": str(
-                job.get("employment_type") or ""
-            ).strip() or None,
+            "employment_type": str(job.get("employment_type") or "").strip() or None,
             "workplace_type": (
                 workplace_type
                 if workplace_type and workplace_type != "unknown"
                 else None
             ),
-            "is_remote": (
-                bool(is_remote) if is_remote is not None else None
-            ),
+            "is_remote": (bool(is_remote) if is_remote is not None else None),
             "published_at": str(
                 job.get("published_at")
                 or job.get("posted_on")
                 or job.get("updated_at")
                 or ""
-            ).strip() or None,
+            ).strip()
+            or None,
             "seniority": str(job.get("seniority") or "").strip() or None,
-            "geo_restriction": str(
-                job.get("geo_restriction") or ""
-            ).strip() or None,
-            "visa_sponsorship": str(
-                job.get("visa_sponsorship") or ""
-            ).strip() or None,
+            "geo_restriction": str(job.get("geo_restriction") or "").strip() or None,
+            "visa_sponsorship": str(job.get("visa_sponsorship") or "").strip() or None,
             "commitment": str(job.get("commitment") or "").strip() or None,
             "location_eligibility": (
                 str(location_eligibility).strip().upper()
@@ -478,13 +457,9 @@ def save_job_metadata(jobs: list[dict]) -> None:
     rows = list(unique.values())
     columns = list(rows[0].keys())
 
-    arrays = [
-        [row[column] for row in rows]
-        for column in columns
-    ]
+    arrays = [[row[column] for row in rows] for column in columns]
 
-    types = ["TEXT[]"] * len(columns)
-    types[7] = "BOOLEAN[]"
+    types = ["BOOLEAN[]" if column == "is_remote" else "TEXT[]" for column in columns]
 
     unnest = ", ".join(f"%s::{item}" for item in types)
     aliases = ", ".join(columns)
@@ -510,13 +485,16 @@ def save_job_metadata(jobs: list[dict]) -> None:
     )
 
     with get_connection() as connection:
-        connection.execute(f"""
+        connection.execute(
+            f"""
             UPDATE jobs AS existing
             SET {assignments}
             FROM UNNEST({unnest}) AS incoming({aliases})
             WHERE existing.source = incoming.source
               AND existing.source_job_id = incoming.source_job_id
-        """, tuple(arrays))
+        """,
+            tuple(arrays),
+        )
 
 
 def create_user_alert_with_titles(
@@ -538,10 +516,7 @@ def create_user_alert_with_titles(
     clean_query = " ".join(str(query or "").split())
     clean_locations = clean_tags(locations)
     clean_titles = clean_tags(job_titles)
-    clean_sources = [
-        item.lower()
-        for item in clean_tags(sources)
-    ]
+    clean_sources = [item.lower() for item in clean_tags(sources)]
     clean_frequency = str(frequency or "daily").strip().lower()
     clean_level = clean_seniority(seniority)
     clean_includes = clean_keywords(include_keywords)
@@ -563,7 +538,8 @@ def create_user_alert_with_titles(
         raise ValueError("Frequency must be daily or weekly.")
 
     with get_connection() as connection:
-        row = connection.execute("""
+        row = connection.execute(
+            """
             INSERT INTO scheduled_alerts (
                 user_id,
                 name,
@@ -582,18 +558,20 @@ def create_user_alert_with_titles(
                 CURRENT_TIMESTAMP
             )
             RETURNING *
-        """, (
-            user_id,
-            clean_name,
-            clean_query,
-            clean_locations,
-            clean_titles,
-            clean_sources,
-            clean_frequency,
-            clean_level,
-            clean_includes,
-            clean_excludes,
-        )).fetchone()
+        """,
+            (
+                user_id,
+                clean_name,
+                clean_query,
+                clean_locations,
+                clean_titles,
+                clean_sources,
+                clean_frequency,
+                clean_level,
+                clean_includes,
+                clean_excludes,
+            ),
+        ).fetchone()
 
     return dict(row)
 
@@ -617,21 +595,22 @@ def update_user_alert_with_titles(
     user_id = _require_user_id(user_id)
 
     with get_connection() as connection:
-        current = connection.execute("""
+        current = connection.execute(
+            """
             SELECT *
             FROM scheduled_alerts
             WHERE id = %s AND user_id = %s
-        """, (
-            alert_id,
-            user_id,
-        )).fetchone()
+        """,
+            (
+                alert_id,
+                user_id,
+            ),
+        ).fetchone()
 
         if not current:
             return None
 
-        new_name = " ".join(
-            str(name if name is not None else current["name"]).split()
-        )
+        new_name = " ".join(str(name if name is not None else current["name"]).split())
         new_query = " ".join(
             str(query if query is not None else current["query"]).split()
         )
@@ -647,14 +626,12 @@ def update_user_alert_with_titles(
                 sources if sources is not None else current["sources"]
             )
         ]
-        new_frequency = str(
-            frequency if frequency is not None else current["frequency"]
-        ).strip().lower()
-        new_active = (
-            current["is_active"]
-            if is_active is None
-            else bool(is_active)
+        new_frequency = (
+            str(frequency if frequency is not None else current["frequency"])
+            .strip()
+            .lower()
         )
+        new_active = current["is_active"] if is_active is None else bool(is_active)
         new_seniority = clean_seniority(
             seniority if seniority is not None else current["seniority"]
         )
@@ -684,7 +661,8 @@ def update_user_alert_with_titles(
         if new_frequency not in {"daily", "weekly"}:
             raise ValueError("Frequency must be daily or weekly.")
 
-        row = connection.execute("""
+        row = connection.execute(
+            """
             UPDATE scheduled_alerts
             SET
                 name = %s,
@@ -700,24 +678,24 @@ def update_user_alert_with_titles(
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = %s AND user_id = %s
             RETURNING *
-        """, (
-            new_name,
-            new_query,
-            new_locations,
-            new_titles,
-            new_sources,
-            new_frequency,
-            new_active,
-            new_seniority,
-            new_includes,
-            new_excludes,
-            alert_id,
-            user_id,
-        )).fetchone()
+        """,
+            (
+                new_name,
+                new_query,
+                new_locations,
+                new_titles,
+                new_sources,
+                new_frequency,
+                new_active,
+                new_seniority,
+                new_includes,
+                new_excludes,
+                alert_id,
+                user_id,
+            ),
+        ).fetchone()
 
     return dict(row) if row else None
-
-
 
 
 def find_jobs_for_personal_alert(alert: dict) -> list[dict]:
@@ -731,25 +709,14 @@ def find_jobs_for_personal_alert(alert: dict) -> list[dict]:
     if not query:
         return []
 
-    locations = [
-        item.casefold()
-        for item in clean_tags(alert.get("locations"))
-    ]
-    job_titles = [
-        item.casefold()
-        for item in clean_tags(alert.get("job_titles"))
-    ]
-    sources = [
-        item.casefold()
-        for item in clean_tags(alert.get("sources"))
-    ]
+    locations = [item.casefold() for item in clean_tags(alert.get("locations"))]
+    job_titles = [item.casefold() for item in clean_tags(alert.get("job_titles"))]
+    sources = [item.casefold() for item in clean_tags(alert.get("sources"))]
     include_keywords = [
-        item.casefold()
-        for item in clean_keywords(alert.get("include_keywords"))
+        item.casefold() for item in clean_keywords(alert.get("include_keywords"))
     ]
     exclude_keywords = [
-        item.casefold()
-        for item in clean_keywords(alert.get("exclude_keywords"))
+        item.casefold() for item in clean_keywords(alert.get("exclude_keywords"))
     ]
 
     seniority = clean_seniority(alert.get("seniority"))
@@ -789,8 +756,19 @@ def find_jobs_for_personal_alert(alert: dict) -> list[dict]:
     }
 
     ignored_words = {
-        "a", "an", "and", "or", "the", "of", "for",
-        "to", "in", "on", "with", "at", "by",
+        "a",
+        "an",
+        "and",
+        "or",
+        "the",
+        "of",
+        "for",
+        "to",
+        "in",
+        "on",
+        "with",
+        "at",
+        "by",
     }
 
     def normalize_text(value: str) -> str:
@@ -823,10 +801,7 @@ def find_jobs_for_personal_alert(alert: dict) -> list[dict]:
         word = normalize_word(word)
         aliases = word_aliases.get(word, {word})
 
-        return {
-            normalize_word(alias)
-            for alias in aliases
-        }
+        return {normalize_word(alias) for alias in aliases}
 
     def words_match(query_word: str, title_words: set[str]) -> bool:
         accepted_words = equivalent_words(query_word)
@@ -838,36 +813,32 @@ def find_jobs_for_personal_alert(alert: dict) -> list[dict]:
                 return True
 
             if len(query_word) >= 6 and len(title_word) >= 6:
-                if SequenceMatcher(
-                    None,
-                    query_word,
-                    title_word,
-                ).ratio() >= 0.90:
+                if (
+                    SequenceMatcher(
+                        None,
+                        query_word,
+                        title_word,
+                    ).ratio()
+                    >= 0.90
+                ):
                     return True
 
         return False
 
     query_words = [
-        word
-        for word in normalize_text(query).split()
-        if word not in ignored_words
+        word for word in normalize_text(query).split() if word not in ignored_words
     ]
 
     if not query_words:
         return []
 
     def calculate_relevance(job: dict) -> int:
-        title_words = set(
-            normalize_text(job.get("title")).split()
-        )
+        title_words = set(normalize_text(job.get("title")).split())
 
         if not title_words:
             return 0
 
-        matched_words = sum(
-            words_match(word, title_words)
-            for word in query_words
-        )
+        matched_words = sum(words_match(word, title_words) for word in query_words)
 
         total_words = len(query_words)
         title_ratio = matched_words / total_words
@@ -975,28 +946,19 @@ def find_jobs_for_personal_alert(alert: dict) -> list[dict]:
             if not any(matches_selected_title(selected) for selected in job_titles):
                 continue
 
-        if locations and not any(
-            selected in location
-            for selected in locations
-        ):
+        if locations and not any(selected in location for selected in locations):
             continue
 
-        if any(
-            keyword in searchable_text
-            for keyword in exclude_keywords
-        ):
+        if any(keyword in searchable_text for keyword in exclude_keywords):
             continue
 
         if include_keywords and not any(
-            keyword in searchable_text
-            for keyword in include_keywords
+            keyword in searchable_text for keyword in include_keywords
         ):
             continue
 
         if seniority != "all":
-            metadata_seniority = str(
-                job.get("seniority") or ""
-            ).strip().casefold()
+            metadata_seniority = str(job.get("seniority") or "").strip().casefold()
 
             if metadata_seniority:
                 if metadata_seniority != seniority:
@@ -1023,10 +985,7 @@ def find_jobs_for_personal_alert(alert: dict) -> list[dict]:
         seen.add(unique_key)
 
         job["url"] = (
-            job.get("apply_url")
-            or job.get("latest_url")
-            or job.get("url")
-            or ""
+            job.get("apply_url") or job.get("latest_url") or job.get("url") or ""
         )
 
         job["relevance_score"] = score

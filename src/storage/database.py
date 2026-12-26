@@ -290,6 +290,7 @@ def save_job(job: dict) -> bool:
 
         return False
 
+
 def save_jobs(jobs: list[dict]) -> int:
     """
     Save a batch of normalized jobs using one database connection.
@@ -397,6 +398,7 @@ def save_jobs(jobs: list[dict]) -> int:
         )).fetchone()
 
         return int(row["new_count"] or 0)
+
 
 def get_saved_jobs() -> list[dict]:
     """Return all globally collected jobs."""
@@ -522,62 +524,151 @@ def _require_user_id(user_id: int | None) -> int:
     return user_id
 
 
+
 def create_saved_job(
     job: dict,
     source_job_id: int | None = None,
     user_id: int | None = None,
 ) -> dict:
-    """Persist a full job description snapshot."""
+    """Persist a saved job using collected data and submitted details."""
     user_id = _require_user_id(user_id)
-    required = ("title", "company")
-
-    if any(not str(job.get(key, "")).strip() for key in required):
-        raise ValueError("Job title and company are required.")
-
-    description = str(job.get("description") or "").strip()
-
-    fields = {
-        "title": str(job.get("title") or "").strip(),
-        "company": str(job.get("company") or "").strip(),
-        "location": str(job.get("location") or "").strip(),
-        "description": description,
-        "responsibilities": str(job.get("responsibilities") or "").strip(),
-        "qualifications": str(job.get("qualifications") or "").strip(),
-        "skills": str(job.get("skills") or "").strip(),
-        "experience_requirements": str(
-            job.get("experience_requirements") or ""
-        ).strip(),
-        "education_requirements": str(
-            job.get("education_requirements") or ""
-        ).strip(),
-        "employment_type": str(job.get("employment_type") or "").strip(),
-        "work_arrangement": str(job.get("work_arrangement") or "").strip(),
-        "salary": str(job.get("salary") or "").strip(),
-        "original_url": str(
-            job.get("original_url") or job.get("url") or ""
-        ).strip(),
-        "application_url": str(
-            job.get("application_url") or job.get("url") or ""
-        ).strip(),
-        "source": str(job.get("source") or "manual").strip(),
-    }
-
-    legacy_url = fields["original_url"] or fields["application_url"]
-
-    missing = [
-        name
-        for name, value in (
-            ("description", description),
-            ("location", fields["location"]),
-        )
-        if not value
-    ]
-
-    supplied_missing = job.get("missing_fields") or []
-    missing = sorted(set(missing + [str(item) for item in supplied_missing]))
-    complete = bool(description) and not missing
 
     with get_connection() as connection:
+        source_job = {}
+
+        # source_job_id is the internal jobs.id, not the ATS posting ID.
+        if source_job_id is not None:
+            source_row = connection.execute(
+                """
+                SELECT *
+                FROM jobs
+                WHERE id = %s
+                """,
+                (source_job_id,),
+            ).fetchone()
+
+            if source_row:
+                source_job = dict(source_row)
+
+        def best_value(*values) -> str:
+            """Return the first non-empty value as trimmed text."""
+            for value in values:
+                if value is not None and str(value).strip():
+                    return str(value).strip()
+            return ""
+
+        fields = {
+            "title": best_value(job.get("title"), source_job.get("title")),
+            "company": best_value(job.get("company"), source_job.get("company")),
+            "location": best_value(job.get("location"), source_job.get("location")),
+            "description": best_value(
+                job.get("description"), source_job.get("description")
+            ),
+            "responsibilities": best_value(job.get("responsibilities")),
+            "qualifications": best_value(job.get("qualifications")),
+            "skills": best_value(job.get("skills")),
+            "experience_requirements": best_value(
+                job.get("experience_requirements")
+            ),
+            "education_requirements": best_value(
+                job.get("education_requirements")
+            ),
+            "employment_type": best_value(
+                job.get("employment_type"), source_job.get("employment_type")
+            ),
+            "work_arrangement": best_value(
+                job.get("work_arrangement"), source_job.get("workplace_type")
+            ),
+            "salary": best_value(job.get("salary")),
+            "original_url": best_value(
+                job.get("original_url"), source_job.get("url"), job.get("url")
+            ),
+            "application_url": best_value(
+                job.get("application_url"),
+                source_job.get("apply_url"),
+                source_job.get("latest_url"),
+                source_job.get("url"),
+                job.get("url"),
+            ),
+            "source": best_value(
+                job.get("source"), source_job.get("source"), "manual"
+            ),
+            "department": best_value(
+                job.get("department"), source_job.get("department")
+            ),
+            "seniority": best_value(
+                job.get("seniority"), source_job.get("seniority")
+            ),
+            "geo_restriction": best_value(
+                job.get("geo_restriction"), source_job.get("geo_restriction")
+            ),
+            "visa_sponsorship": best_value(
+                job.get("visa_sponsorship"), source_job.get("visa_sponsorship")
+            ),
+            "commitment": best_value(
+                job.get("commitment"), source_job.get("commitment")
+            ),
+            "published_at": best_value(
+                job.get("published_at"), source_job.get("published_at")
+            ),
+            "workplace_type": best_value(
+                job.get("workplace_type"), source_job.get("workplace_type")
+            ),
+            "location_eligibility": best_value(
+                job.get("location_eligibility"),
+                source_job.get("location_eligibility"),
+            ),
+            "is_remote": (
+                job.get("is_remote")
+                if job.get("is_remote") is not None
+                else source_job.get("is_remote")
+            ),
+        }
+
+        supplied_type = best_value(job.get("description_type")).lower()
+
+        if supplied_type in {"full", "snippet", "missing"}:
+            description_type = supplied_type
+        elif fields["description"]:
+            description_type = (
+                "snippet"
+                if fields["source"].lower() == "hiretik"
+                else "full"
+            )
+        else:
+            description_type = "missing"
+
+        fields["description_type"] = description_type
+
+        if not fields["title"] or not fields["company"]:
+            raise ValueError("Job title and company are required.")
+
+        legacy_url = fields["original_url"] or fields["application_url"]
+
+        missing = set()
+
+        if description_type != "full":
+            missing.add("description")
+
+        if not fields["location"]:
+            missing.add("location")
+
+        supplied_missing = job.get("missing_fields") or []
+
+        for item in supplied_missing:
+            name = str(item).strip()
+
+            if not name:
+                continue
+
+            if name in fields and fields[name]:
+                continue
+
+            missing.add(name)
+
+        missing = sorted(missing)
+        complete = description_type == "full" and not missing
+
         row = connection.execute("""
             INSERT INTO saved_jobs (
                 user_id,
@@ -631,7 +722,6 @@ def create_saved_job(
         )).fetchone()
 
         return dict(row)
-
 
 def list_user_saved_jobs(user_id: int) -> list[dict]:
     """Return only the authenticated user's saved job snapshots."""
@@ -964,7 +1054,6 @@ def delete_user_alert(alert_id: int, user_id: int) -> bool:
         """, (alert_id, user_id)).fetchone()
 
         return row is not None
-
 
 
 def get_due_user_alerts() -> list[dict]:

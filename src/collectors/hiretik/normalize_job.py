@@ -26,7 +26,12 @@ def normalize_job(job: dict) -> dict:
         "location": location or "Location unspecified",
         "url": url,
         "apply_url": url,
-        "description": job.get("description") or job.get("description_plain") or "",
+        "description": (
+            job.get("description")
+            or job.get("description_plain")
+            or job.get("description_snippet")
+            or ""
+        ),
         "seniority": job.get("seniority") or "",
         "geo_restriction": job.get("geo_restriction") or "",
         "visa_sponsorship": job.get("visa_sponsorship"),
