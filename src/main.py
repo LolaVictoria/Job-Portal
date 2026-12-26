@@ -92,13 +92,20 @@ def record_failure(failures: list[str], name: str, error) -> None:
     print(f"FAILED - {message}")
 
 
-def process_jobs(jobs, source_label: str, failures: list[str]) -> None:
+def process_jobs(
+    jobs,
+    source_label: str,
+    failures: list[str],
+    successful_collections: list[int],
+) -> None:
     """
     Save normalized jobs globally.
 
     User-specific preferences are applied later in Discover and Personal
     Alerts, never during global collection.
     """
+    successful_collections[0] += 1
+
     if not jobs:
         print("Jobs fetched: 0")
         print("New jobs saved: 0")
@@ -117,10 +124,9 @@ def process_jobs(jobs, source_label: str, failures: list[str]) -> None:
             source_label,
             "Fetched jobs produced no valid normalized records.",
         )
+        successful_collections[0] -= 1
         return
 
-    # Database and metadata failures are allowed to reach the caller,
-    # where they are recorded against the relevant company or source.
     new_count = save_jobs(valid_jobs)
     save_job_metadata(valid_jobs)
 
@@ -135,6 +141,7 @@ def main():
 
     companies = load_companies()
     failures = []
+    successful_collections = [0]
 
     print(f"Enabled companies in registry: {len(companies)}")
 
@@ -171,7 +178,12 @@ def main():
                 ]
 
             print(f"Jobs fetched: {len(raw_jobs)}")
-            process_jobs(normalized_jobs, company_name, failures)
+            process_jobs(
+                normalized_jobs,
+                company_name,
+                failures,
+                successful_collections,
+            )
 
         except Exception as error:
             record_failure(failures, company_name, error)
@@ -186,7 +198,12 @@ def main():
         ]
 
         print(f"Jobs fetched: {len(raw_jobs)}")
-        process_jobs(normalized_jobs, "HireTik", failures)
+        process_jobs(
+            normalized_jobs,
+            "HireTik",
+            failures,
+            successful_collections,
+        )
 
     except Exception as error:
         record_failure(failures, "HireTik", error)
@@ -221,7 +238,12 @@ def main():
 
             print(f"\nChecking {company_name} (workday)")
             print(f"Jobs fetched: {len(raw_jobs)}")
-            process_jobs(normalized_jobs, company_name, failures)
+            process_jobs(
+                normalized_jobs,
+                company_name,
+                failures,
+                successful_collections,
+            )
 
         except Exception as error:
             record_failure(failures, company_name, error)
@@ -252,7 +274,12 @@ def main():
             ]
 
             print(f"Jobs fetched: {len(raw_jobs)}")
-            process_jobs(normalized_jobs, company_name, failures)
+            process_jobs(
+                normalized_jobs,
+                company_name,
+                failures,
+                successful_collections,
+            )
 
         except Exception as error:
             record_failure(failures, company_name, error)
@@ -283,7 +310,12 @@ def main():
             ]
 
             print(f"Jobs fetched: {len(raw_jobs)}")
-            process_jobs(normalized_jobs, company_name, failures)
+            process_jobs(
+                normalized_jobs,
+                company_name,
+                failures,
+                successful_collections,
+            )
 
         except Exception as error:
             record_failure(failures, company_name, error)
@@ -314,7 +346,12 @@ def main():
             ]
 
             print(f"Jobs fetched: {len(raw_jobs)}")
-            process_jobs(normalized_jobs, company_name, failures)
+            process_jobs(
+                normalized_jobs,
+                company_name,
+                failures,
+                successful_collections,
+            )
 
         except Exception as error:
             record_failure(failures, company_name, error)
@@ -350,7 +387,12 @@ def main():
             ]
 
             print(f"Jobs fetched: {len(raw_jobs)}")
-            process_jobs(normalized_jobs, company_name, failures)
+            process_jobs(
+                normalized_jobs,
+                company_name,
+                failures,
+                successful_collections,
+            )
 
         except Exception as error:
             record_failure(failures, company_name, error)
@@ -381,7 +423,12 @@ def main():
             ]
 
             print(f"Jobs fetched: {len(raw_jobs)}")
-            process_jobs(normalized_jobs, company_name, failures)
+            process_jobs(
+                normalized_jobs,
+                company_name,
+                failures,
+                successful_collections,
+            )
 
         except Exception as error:
             record_failure(failures, company_name, error)
@@ -391,15 +438,22 @@ def main():
     print("JOB COLLECTION SUMMARY")
     print("=" * 50)
 
+    print(f"Successful collections: {successful_collections[0]}")
+
     if failures:
         print(f"Collection failures: {len(failures)}")
 
         for failure in failures:
             print(f"- {failure}")
 
+    if successful_collections[0] == 0:
+        print("All collection tasks failed.")
         raise SystemExit(1)
 
-    print("All collection tasks completed successfully.")
+    if failures:
+        print("Collection completed with partial failures.")
+    else:
+        print("All collection tasks completed successfully.")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-
+﻿
 name: Personal Job Alerts
 
 on:
@@ -43,3 +43,5 @@ jobs:
       - name: Inspect database state
         run: |
           python -c "from src.storage.database import get_connection; c=get_connection(); print('Jobs:', c.execute('SELECT COUNT(*) AS n FROM jobs').fetchone()['n']); print('Pending outbox:', c.execute(\"SELECT COUNT(*) AS n FROM email_outbox WHERE status='PENDING'\").fetchone()['n']); c.close()"
+
+

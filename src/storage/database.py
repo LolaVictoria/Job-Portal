@@ -191,7 +191,7 @@ def initialize_database():
                 locations TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
                 sources TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
                 frequency TEXT NOT NULL DEFAULT 'daily'
-                    CHECK (frequency IN ('daily', 'weekly')),
+                    CHECK (frequency IN ('every_4_hours', 'daily', 'weekly')),
                 is_active BOOLEAN NOT NULL DEFAULT TRUE,
                 next_run_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 last_run_at TIMESTAMPTZ,
@@ -199,6 +199,18 @@ def initialize_database():
                 created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
+        """)
+
+        # Migrate existing databases to support four-hour alerts.
+        connection.execute("""
+            ALTER TABLE scheduled_alerts
+            DROP CONSTRAINT IF EXISTS scheduled_alerts_frequency_check
+        """)
+
+        connection.execute("""
+            ALTER TABLE scheduled_alerts
+            ADD CONSTRAINT scheduled_alerts_frequency_check
+            CHECK (frequency IN ('every_4_hours', 'daily', 'weekly'))
         """)
 
         connection.execute("""
@@ -301,8 +313,6 @@ def save_jobs(jobs: list[dict]) -> int:
     if not jobs:
         return 0
 
-    # Deduplicate the batch before sending it to PostgreSQL.
-    # PostgreSQL cannot update the same conflict row twice in one INSERT.
     unique_jobs = {}
 
     for job in jobs:
@@ -452,8 +462,8 @@ def get_pending_outbox_jobs() -> list[dict]:
                 jobs.location,
                 jobs.url,
                 jobs.created_at
-            FROM email_outbox
-            JOIN jobs ON jobs.id = email_outbox.job_id
+            FROM jobs
+            JOIN email_outbox ON jobs.id = email_outbox.job_id
             WHERE email_outbox.status = 'PENDING'
             ORDER BY email_outbox.created_at ASC
         """).fetchall()
@@ -524,7 +534,6 @@ def _require_user_id(user_id: int | None) -> int:
     return user_id
 
 
-
 def create_saved_job(
     job: dict,
     source_job_id: int | None = None,
@@ -536,7 +545,6 @@ def create_saved_job(
     with get_connection() as connection:
         source_job = {}
 
-        # source_job_id is the internal jobs.id, not the ATS posting ID.
         if source_job_id is not None:
             source_row = connection.execute(
                 """
@@ -723,6 +731,7 @@ def create_saved_job(
 
         return dict(row)
 
+
 def list_user_saved_jobs(user_id: int) -> list[dict]:
     """Return only the authenticated user's saved job snapshots."""
     user_id = _require_user_id(user_id)
@@ -874,8 +883,10 @@ def create_user_alert(
     if not query:
         raise ValueError("Search keywords are required.")
 
-    if frequency not in ("daily", "weekly"):
-        raise ValueError("Frequency must be daily or weekly.")
+    if frequency not in ("every_4_hours", "daily", "weekly"):
+        raise ValueError(
+            "Frequency must be every 4 hours, daily, or weekly."
+        )
 
     clean_locations = [
         str(item).strip()
@@ -1012,8 +1023,10 @@ def update_user_alert(
     if not new_sources:
         raise ValueError("Select at least one job source.")
 
-    if new_frequency not in ("daily", "weekly"):
-        raise ValueError("Frequency must be daily or weekly.")
+    if new_frequency not in ("every_4_hours", "daily", "weekly"):
+        raise ValueError(
+            "Frequency must be every 4 hours, daily, or weekly."
+        )
 
     with get_connection() as connection:
         row = connection.execute("""
@@ -1072,6 +1085,8 @@ def get_due_user_alerts() -> list[dict]:
                 UPDATE scheduled_alerts AS a
                 SET
                     next_run_at = CASE
+                        WHEN a.frequency = 'every_4_hours'
+                            THEN CURRENT_TIMESTAMP + INTERVAL '4 hours'
                         WHEN a.frequency = 'weekly'
                             THEN CURRENT_TIMESTAMP + INTERVAL '7 days'
                         ELSE CURRENT_TIMESTAMP + INTERVAL '1 day'
@@ -1253,6 +1268,8 @@ def complete_user_alert_run(
             SET
                 last_run_at = CURRENT_TIMESTAMP,
                 next_run_at = CASE
+                    WHEN frequency = 'every_4_hours'
+                        THEN CURRENT_TIMESTAMP + INTERVAL '4 hours'
                     WHEN frequency = 'weekly'
                         THEN CURRENT_TIMESTAMP + INTERVAL '7 days'
                     ELSE CURRENT_TIMESTAMP + INTERVAL '1 day'

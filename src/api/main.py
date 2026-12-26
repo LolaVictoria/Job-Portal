@@ -1,4 +1,4 @@
-
+﻿
 """API for the personal job-search dashboard."""
 
 from datetime import datetime, timedelta, timezone, date
@@ -362,8 +362,8 @@ class AlertCreateRequest(BaseModel):
     def validate_frequency(cls, value: str) -> str:
         value = value.strip().lower()
 
-        if value not in {"daily", "weekly"}:
-            raise ValueError("Frequency must be daily or weekly.")
+        if value not in {"every_4_hours", "daily", "weekly"}:
+            raise ValueError("Frequency must be every 4 hours, daily, or weekly.")
 
         return value
 
@@ -457,8 +457,8 @@ class AlertUpdateRequest(BaseModel):
 
         value = value.strip().lower()
 
-        if value not in {"daily", "weekly"}:
-            raise ValueError("Frequency must be daily or weekly.")
+        if value not in {"every_4_hours", "daily", "weekly"}:
+            raise ValueError("Frequency must be every 4 hours, daily, or weekly.")
 
         return value
 
@@ -997,3 +997,4 @@ def get_alert_matches(
             status_code=503,
             detail="Could not retrieve alert results.",
         ) from exc
+

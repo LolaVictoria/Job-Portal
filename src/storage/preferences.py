@@ -1,4 +1,4 @@
-"""Storage helpers for user-specific job preferences and search filters."""
+﻿"""Storage helpers for user-specific job preferences and search filters."""
 
 from src.storage.database import get_connection, _require_user_id
 import re
@@ -534,8 +534,8 @@ def create_user_alert_with_titles(
     if not clean_sources:
         raise ValueError("Select at least one job source.")
 
-    if clean_frequency not in {"daily", "weekly"}:
-        raise ValueError("Frequency must be daily or weekly.")
+    if clean_frequency not in {"every_4_hours", "daily", "weekly"}:
+        raise ValueError("Frequency must be every 4 hours, daily, or weekly.")
 
     with get_connection() as connection:
         row = connection.execute(
@@ -658,8 +658,8 @@ def update_user_alert_with_titles(
         if not new_sources:
             raise ValueError("Select at least one job source.")
 
-        if new_frequency not in {"daily", "weekly"}:
-            raise ValueError("Frequency must be daily or weekly.")
+        if new_frequency not in {"every_4_hours", "daily", "weekly"}:
+            raise ValueError("Frequency must be every 4 hours, daily, or weekly.")
 
         row = connection.execute(
             """
@@ -999,3 +999,4 @@ def find_jobs_for_personal_alert(alert: dict) -> list[dict]:
     )
 
     return matching_jobs
+
